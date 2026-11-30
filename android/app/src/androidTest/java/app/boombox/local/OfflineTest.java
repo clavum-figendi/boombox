@@ -57,6 +57,72 @@ public class OfflineTest extends Instrumentation {
             Thread.sleep(100);
         }
     }
+    private void testTrackSharing() throws Exception {
+        java.lang.reflect.Method bundled=MainActivity.class.getDeclaredMethod("isBundledPage",String.class);
+        bundled.setAccessible(true);
+        for(String url:new String[]{"https://boombox.local/","https://boombox.local/#bbx=test"})
+            if(!Boolean.TRUE.equals(bundled.invoke(app,url)))throw new AssertionError("Bundled fragment rejected");
+        for(String url:new String[]{"https://boombox.local.evil/","https://u@boombox.local/","https://boombox.local/?x=1","https://boombox.local/js/app.js","javascript:alert(1)"})
+            if(Boolean.TRUE.equals(bundled.invoke(app,url)))throw new AssertionError("Foreign or non-document bridge target accepted");
+        eval("""
+            (()=>{
+              window.__trackProbe={done:false};
+              (async()=>{
+                const {normalizeTrack,assetId,encodeLink}=await import('./js/track-format.js');
+                const {TrackStore}=await import('./js/track-store.js');
+                const bytes=new ArrayBuffer(44+8000*2),v=new DataView(bytes);
+                const text=(at,s)=>{for(let i=0;i<s.length;i++)v.setUint8(at+i,s.charCodeAt(i));};
+                text(0,'RIFF');v.setUint32(4,bytes.byteLength-8,true);text(8,'WAVE');text(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,8000,true);v.setUint32(28,16000,true);v.setUint16(32,2,true);v.setUint16(34,16,true);text(36,'data');v.setUint32(40,16000,true);
+                for(let i=0;i<8000;i++)v.setInt16(44+i*2,Math.round(6000*Math.sin(2*Math.PI*110*i/8000)),true);
+                const audio=new Blob([bytes],{type:'audio/wav'}),hash=await assetId(audio);
+                const settings=JSON.parse(JSON.stringify(boombox.settings));settings.seed=987654321;
+                const track=normalizeTrack({format:'boombox-track',version:1,title:'Android shared superposition',settings,
+                  code:'use_bpm 120\\nlive_loop :tick do\\n  sample :bd_haus\\n  sleep 1\\nend\\n',
+                  parts:{groove:true,code:true,decks:[true,false]},
+                  decks:[{assetId:hash,gain:.5,rate:1,cutoff:20000,low:0,mid:0,high:0,start:0,end:1,reverse:false},null],
+                  crossfade:0,assets:[{id:hash,name:'native-clip.wav',type:'audio/wav',size:audio.size}]});
+                const assets=new Map([[hash,audio]]),store=new TrackStore();
+                const id=await store.save(track,assets),restored=await store.load(id);
+                if(restored.track.settings.seed!==987654321||restored.assets.get(hash).size!==audio.size)throw Error('Track library readback mismatch');
+                await store.remove(id);if((await store.list()).some(row=>row.id===id))throw Error('Track deletion readback mismatch');store.close();
+                const shared=await encodeLink(track,assets,{includeAudio:true});
+                if(!shared.includesAudio||shared.missing.length)throw Error('Self-contained audio share was incomplete');
+                history.replaceState(null,'',new URL(shared.url).hash);
+                BoomboxAndroid.copyLink(shared.url);
+                window.__trackProbe={done:true,ok:true,link:shared.url};
+              })().catch(error=>{window.__trackProbe={done:true,ok:false,error:String(error)};});
+              return true;
+            })()
+            """);
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
+        while(!"true".equals(eval("window.__trackProbe.done"))){
+            if(System.nanoTime()>deadline)throw new AssertionError("Track codec/storage probe timed out");
+            Thread.sleep(200);
+        }
+        if(!"true".equals(eval("window.__trackProbe.ok")))throw new AssertionError("Track codec/storage failed: "+eval("window.__trackProbe.error"));
+        String expected=(String)new org.json.JSONTokener(eval("window.__trackProbe.link")).nextValue();
+        String[] copied=new String[1];deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+        do {
+            runOnMainSync(()->{android.content.ClipboardManager c=(android.content.ClipboardManager)app.getSystemService(android.content.Context.CLIPBOARD_SERVICE);android.content.ClipData clip=c.getPrimaryClip();copied[0]=clip==null?null:String.valueOf(clip.getItemAt(0).getText());});
+            if(expected.equals(copied[0]))break;
+            Thread.sleep(100);
+        }while(System.nanoTime()<deadline);
+        if(!expected.equals(copied[0]))throw new AssertionError("Native share-link clipboard readback failed on fragment URL");
+        int before=app.bundledLoads;runOnMainSync(()->app.web.reload());awaitBundledLoad(before);
+        deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
+        while(!"true".equals(eval("document.documentElement.dataset.ready==='true' && boombox.settings.seed===987654321"))){
+            if(System.nanoTime()>deadline)throw new AssertionError("Initial shared track did not override fresh-on-visit");
+            Thread.sleep(200);
+        }
+        if(!"true".equals(eval("boombox.engine.context===null && !boombox.engine.playing && !boombox.engine.code")))throw new AssertionError("Loading a shared track must not autoplay");
+        if(!"true".equals(eval("(()=>{const b=document.querySelector('#playTrack');if(!b)return false;b.click();return true;})()")))throw new AssertionError("Play track action absent");
+        deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+        while(!"true".equals(eval("boombox.engine.playing && !!boombox.engine.code && boombox.engine.decks[0].playing"))){
+            if(System.nanoTime()>deadline)throw new AssertionError("Combined groove/code/deck playback did not start");
+            Thread.sleep(200);
+        }
+        eval("document.querySelector('#stop').click();true");
+    }
     @Override public void onStart() {
         Bundle result = new Bundle();
         try {
@@ -106,7 +172,8 @@ public class OfflineTest extends Instrumentation {
             }
             if (!"true".equals(eval("window.boombox.engine.playing && document.querySelector('#timer').value==='0'"))) throw new AssertionError("Automatic variation should continue unlimited playback");
             eval("document.querySelector('#stop').click();true");
-            result.putString("stream", "BOOMBOX_OFFLINE_AUDIO_PASS: cold launch, recreated Activity, dark default, audio, stop, fresh reload, Lydian/FM controls and automatic variation with no stop timer\n");
+            testTrackSharing();
+            result.putString("stream", "BOOMBOX_OFFLINE_AUDIO_PASS: offline audio, recreated Activity, automatic variation, local track storage, fragment/clipboard link restore and groove/code/deck superposition\n");
             finish(ActivityResult.OK, result);
         } catch (Throwable e) { result.putString("stream", "FAIL: " + e + "\n"); finish(ActivityResult.FAIL, result); }
     }

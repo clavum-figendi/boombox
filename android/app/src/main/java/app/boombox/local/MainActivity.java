@@ -37,10 +37,10 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new ExportBridge(), "BoomboxAndroid");
         web.setWebViewClient(new WebViewClient() {
             @Override public void onPageFinished(WebView v, String url) {
-                if ("https://boombox.local/".equals(url)) bundledLoads++;
+                if (isBundledPage(url)) bundledLoads++;
             }
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
-                return !"https://boombox.local/".equals(r.getUrl().toString());
+                return !isBundledPage(r.getUrl().toString());
             }
             @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
                 Uri u = r.getUrl();
@@ -75,14 +75,42 @@ public class MainActivity extends Activity {
         });
         web.loadUrl("https://boombox.local/");
     }
+    private boolean isBundledPage(String url) {
+        if (url==null) return false;
+        Uri u=Uri.parse(url);
+        return "https".equals(u.getScheme()) && "boombox.local".equals(u.getHost()) && u.getUserInfo()==null && u.getPort()==-1 && "/".equals(u.getEncodedPath()) && u.getQuery()==null;
+    }
+    private boolean isPublicTrackLink(String link) {
+        if (link==null || link.length()>32000) return false;
+        Uri u=Uri.parse(link);
+        return "https".equals(u.getScheme()) && "clavum-figendi.github.io".equals(u.getHost()) && u.getUserInfo()==null && u.getPort()==-1 && "/boombox/".equals(u.getEncodedPath()) && u.getQuery()==null && u.getFragment()!=null && u.getFragment().startsWith("bbx=");
+    }
     private WebResourceResponse blocked() {
         return new WebResourceResponse("text/plain", "UTF-8", 404, "Not found", new HashMap<>(), new ByteArrayInputStream(new byte[0]));
     }
     private class ExportBridge {
+        @JavascriptInterface public void shareLink(String link) {
+            if (!isPublicTrackLink(link)) return;
+            runOnUiThread(() -> {
+                if (!isBundledPage(web.getUrl())) return;
+                Intent share=new Intent(Intent.ACTION_SEND);
+                share.setType("text/plain");share.putExtra(Intent.EXTRA_TEXT,link);
+                try { startActivity(Intent.createChooser(share,"Share Boombox track")); }
+                catch(Exception e) { Toast.makeText(MainActivity.this,"No sharing app available. Copy the link instead.",Toast.LENGTH_LONG).show(); }
+            });
+        }
+        @JavascriptInterface public void copyLink(String link) {
+            if (!isPublicTrackLink(link)) return;
+            runOnUiThread(() -> {
+                if (!isBundledPage(web.getUrl())) return;
+                android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+                if (clipboard!=null) {clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Boombox track",link));Toast.makeText(MainActivity.this,"Link copied",Toast.LENGTH_SHORT).show();}
+            });
+        }
         @JavascriptInterface public void saveFile(String name, String mime, String base64) {
             if (base64 == null || base64.length() > 100_000_000) return;
             runOnUiThread(() -> {
-                if (!"https://boombox.local/".equals(web.getUrl()) || pendingExport != null) return;
+                if (!isBundledPage(web.getUrl()) || pendingExport != null) return;
                 try {
                     pendingExport = Base64.decode(base64, Base64.DEFAULT);
                     Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);

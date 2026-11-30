@@ -1,6 +1,13 @@
 import { STYLES, SCALES, INSTRUMENTS, defaultSettings, applyStyle, randomizePreset, Engine } from './engine.js';
 import { compile, EXAMPLES } from './code.js';
 import { VariationClock } from './variation.js';
+import { normalizeSettings as safeSettings, assetId } from './track-format.js';
+import { setupTracks } from './tracks-ui.js';
+let tracksUI;
+let playbackGeneration=0, trackPlaybackTask=Promise.resolve();
+let replacementGeneration=0;
+const deckUploadGenerations=[0,0];
+const pendingTrackLink = location.hash.startsWith('#bbx=');
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
@@ -9,6 +16,7 @@ const STORE = 'boombox.project.v1', LOOK = 'boombox.look.v1';
 const VISITS = 'boombox.freshVisits.v1', WELCOME = 'boombox.welcome.v1';
 let freshVisits = true;
 function freshSound(key = settings.style) {
+  tracksUI?.invalidate();
   console.info('[boombox-init] generating preset');
   const words = new Uint32Array(1);
   let seed;
@@ -62,31 +70,7 @@ function renderDiagnostics() {
   ].join('\n');
 }
 function guarded(fn, target='#status') { return async event => { try { await fn(event); } catch(error) { lastAudioError=diagnosticError(error);announce(errorMessage(error),target);syncPlay();renderDiagnostics(); } }; }
-function safeSettings(input) {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid project: expected a settings object.');
-  const result = defaultSettings();
-  if (typeof input.style === 'string' && Object.prototype.hasOwnProperty.call(STYLES,input.style)) applyStyle(result,input.style);
-  for (const [key,[min,max]] of Object.entries(LIMITS)) {
-    if (typeof input[key] === 'number' && Number.isFinite(input[key])) result[key] = clamp(input[key],min,max);
-  }
-  result.seed = Math.round(result.seed); result.root = Math.round(result.root); result.bpm = Math.round(result.bpm);
-  if (Object.prototype.hasOwnProperty.call(SCALES,input.scale)) result.scale = input.scale;
-  for (const lane of LANES) {
-    const ch = input.channels?.[lane];
-    // Old projects must keep the original timbre, not the genre's newer patch.
-    result.channels[lane].instrument = Object.prototype.hasOwnProperty.call(INSTRUMENTS,ch?.instrument) && INSTRUMENTS[ch.instrument].lanes.includes(lane) ? ch.instrument : 'classic';
-    if (ch && typeof ch === 'object') {
-      if (typeof ch.gain === 'number' && Number.isFinite(ch.gain)) result.channels[lane].gain = clamp(ch.gain,0,1);
-      if (typeof ch.decay === 'number' && Number.isFinite(ch.decay)) result.channels[lane].decay = clamp(ch.decay,.03,4);
-      if (typeof ch.mute === 'boolean') result.channels[lane].mute = ch.mute;
-      if (typeof ch.solo === 'boolean') result.channels[lane].solo = ch.solo;
-      if (WAVES.includes(ch.wave)) result.channels[lane].wave = ch.wave;
-    }
-    const pattern = input.patterns?.[lane];
-    if (Array.isArray(pattern) && pattern.length === 16 && pattern.every(x=>typeof x === 'boolean')) result.patterns[lane] = pattern.slice();
-  }
-  return result;
-}
+
 try {
   const saved = localStorage.getItem(STORE);
   if(saved) {
@@ -106,10 +90,13 @@ try {
 } catch { announce('Stored project could not be read. Starting fresh; export JSON to keep a backup.'); }
 try { freshVisits = localStorage.getItem(VISITS) !== 'false'; } catch { /* Local preferences are optional. */ }
 console.info('[boombox-init] preferences loaded');
-if (freshVisits) freshSound();
+if (freshVisits && !pendingTrackLink) freshSound();
 const engine = new Engine(settings);
 window.boombox = { engine, variationClock, variationTick, get settings() { return settings; } };
+function compositionChanged() { tracksUI?.invalidate(); }
 function persist() {
+  compositionChanged();
+  if(pendingTrackLink && !tracksUI)return;
   try { localStorage.setItem(STORE,JSON.stringify({version:1,settings,code})); }
   catch { announce('Changes work for this visit, but browser storage is unavailable. Export JSON for a backup.'); }
 }
@@ -312,6 +299,7 @@ async function togglePlay() {
   syncPlay();renderVariationStatus();announce(engine.playing?'Groovebox playing.':'Groovebox paused.');
 }
 function stopAll() {
+  playbackGeneration++;
   clearCadenceTimer();variationClock.reset();
   engine.stop();engine.stopCode();decks.forEach((d,i)=>{if(d.loaded)engine.deck(i,{playing:false});d.playing=false;const b=$(`#deckPlay${i}`);if(b){b.textContent='▶ Play';b.setAttribute('aria-pressed','false');}});
   elapsed=0;syncPlay();updateClock();renderVariationStatus();announce('All audio stopped.');
@@ -395,25 +383,38 @@ function buildDeck(index) {
   const deck=make('section','deck'),heading=make('div','deck-heading'),name=make('p','deck-name','No audio loaded'),wave=make('canvas','waveform');name.id=`deckName${index}`;wave.id=`wave${index}`;wave.setAttribute('aria-label',`Deck ${index?'B':'A'} uploaded waveform`);
   const upload=make('label','file-button','Load local audio ↑'),file=make('input');file.type='file';file.accept='audio/*';file.setAttribute('aria-label',`Load deck ${index?'B':'A'}`);upload.append(file);heading.append(make('h3','',index?'B /':'A /'),upload);deck.append(heading,name,wave);
   const controls=make('div','inline'),play=make('button','','▶ Play'),stop=make('button','','■ Stop'),reverse=make('button','','Reverse');play.id=`deckPlay${index}`;play.setAttribute('aria-pressed','false');reverse.setAttribute('aria-pressed','false');controls.append(play,stop,reverse);deck.append(controls);
-  const sliders=make('div','deck-controls');
+  const sliders=make('div','deck-controls');deck.dataset.deckIndex=index;reverse.id=`deckReverse${index}`;
   const specs=[['gain','Gain',.8,0,1,.01,n=>`${Math.round(n*100)}%`],['rate','Rate',1,.5,2,.01,n=>`${n.toFixed(2)}×`],['cutoff','Cutoff',20000,40,20000,10,n=>`${Math.round(n)} Hz`],['low','Low EQ',0,-24,12,.5,n=>`${n>0?'+':''}${n} dB`],['mid','Mid EQ',0,-24,12,.5,n=>`${n>0?'+':''}${n} dB`],['high','High EQ',0,-24,12,.5,n=>`${n>0?'+':''}${n} dB`]];
-  specs.forEach(([key,title,v,min,max,step,format])=>sliders.append(rangeControl(title,v,min,max,step,value=>{decks[index][key]=value;if(decks[index].loaded)engine.deck(index,{[key]:value});},format)));deck.append(sliders);
+  specs.forEach(([key,title,v,min,max,step,format])=>{const c=rangeControl(title,v,min,max,step,value=>{decks[index][key]=value;if(decks[index].loaded)engine.deck(index,{[key]:value});compositionChanged();},format);c.dataset.deckControl=key;sliders.append(c);});deck.append(sliders);
   const loops=make('div','loop-inputs');['start','end'].forEach(key=>{const label=make('label','',key==='start'?'LOOP IN / seconds':'LOOP OUT / seconds'),input=make('input');input.type='number';input.min=0;input.max=0;input.step=.01;input.value=0;input.id=`deck${index}${key}`;input.setAttribute('aria-label',`Deck ${index?'B':'A'} loop ${key}`);input.addEventListener('change',guarded(()=>{
     if(!decks[index].loaded)return;const a=Number($(`#deck${index}start`).value),b=Number($(`#deck${index}end`).value);
     if(!Number.isFinite(a)||!Number.isFinite(b)||a<0||b>decks[index].duration||b-a<.05)throw new Error('Loop out must be later than loop in, within the track duration.');
-    engine.deck(index,{start:a/decks[index].duration,end:b/decks[index].duration});announce('Loop points updated.');
+    engine.deck(index,{start:a/decks[index].duration,end:b/decks[index].duration});compositionChanged();announce('Loop points updated.');
   }));label.append(input);loops.append(label);});deck.append(loops);$('#decks').append(deck);
   file.addEventListener('change',guarded(async()=>{
     const selected=file.files[0];if(!selected)return;if(selected.size>40*1024*1024)throw new Error('Choose a track smaller than 40 MB.');
-    name.textContent=`Decoding ${selected.name}…`;file.disabled=true;
-    try {await initAudio();const track=await engine.loadTrack(index,selected);const d=decks[index];d.loaded=true;d.playing=false;d.duration=track.duration;d.peaks=track.peaks;name.textContent=`${track.name} · ${track.duration.toFixed(1)}s`;play.textContent='▶ Play';play.setAttribute('aria-pressed','false');reverse.setAttribute('aria-pressed','false');
-      for(const key of ['start','end']){const input=$(`#deck${index}${key}`);input.max=track.duration;input.value=key==='start'?0:track.duration.toFixed(2);}
-      const patch={playing:false,start:0,end:1,reverse:false};for(const key of ['gain','rate','low','mid','high','cutoff'])if(typeof d[key]==='number')patch[key]=d[key];engine.deck(index,patch);drawWave(index);announce(`Deck ${index?'B':'A'} ready. ${track.name}`);
-    } catch(error) {name.textContent=decks[index].loaded?'Previous audio remains loaded.':'Could not decode this audio file.';throw error;} finally {file.disabled=false;file.value='';}
+    tracksUI?.invalidate();
+    const token=++deckUploadGenerations[index], replacement=replacementGeneration;
+    const current=()=>token===deckUploadGenerations[index]&&replacement===replacementGeneration;
+    const original=decks[index], expected=original.expectedAssetId, previousName=name.textContent;
+    const decodingName=`Decoding ${selected.name}…`;
+    const restoreName=()=>{if(name.textContent===decodingName)name.textContent=previousName;};
+    name.textContent=decodingName;file.disabled=true;
+    try {
+      const id=await assetId(selected);
+      if(expected&&id!==expected)throw new Error('This is not the matching original audio file. Load another full track to replace the recipe.');
+      const Offline=window.OfflineAudioContext||window.webkitOfflineAudioContext;
+      if(!Offline)throw new Error('Offline audio decoding is unavailable.');
+      const buffer=await new Offline(1,1,44100).decodeAudioData(await selected.arrayBuffer());
+      if(buffer.duration>300||buffer.length*buffer.numberOfChannels>28000000)throw new Error('Audio limit: 5 minutes / 28 million decoded samples.');
+      if(!current()){restoreName();return;}
+      const controls=expected?{assetId:id,...Object.fromEntries(['gain','rate','cutoff','low','mid','high','start','end','reverse'].map(k=>[k,engine.decks[index][k]]))}:null;
+      installDeck(index,buffer,selected,controls,{id,name:selected.name,type:selected.type,size:selected.size});announce(`Deck ${index?'B':'A'} ready. ${selected.name}`);
+    } catch(error) {if(!current()){restoreName();return;}name.textContent=decks[index].loaded?'Previous audio remains loaded.':'Missing or undecodable audio. Reattach the matching original.';throw error;} finally {if(token===deckUploadGenerations[index]){file.disabled=false;file.value='';}}
   }));
   play.addEventListener('click',guarded(async()=>{if(!decks[index].loaded)throw new Error('Load a local audio file first.');const playing=!decks[index].playing || engine.context?.state!=='running';if(playing && decks[index].playing)engine.deck(index,{playing:false});await initAudio();engine.deck(index,{playing});decks[index].playing=playing;play.textContent=playing?'Ⅱ Pause':'▶ Play';play.setAttribute('aria-pressed',String(playing));announce(`Deck ${index?'B':'A'} ${playing?'playing':'paused'}.`);}));
   stop.addEventListener('click',guarded(()=>{if(decks[index].loaded)engine.deck(index,{playing:false});decks[index].playing=false;play.textContent='▶ Play';play.setAttribute('aria-pressed','false');}));
-  reverse.addEventListener('click',guarded(()=>{if(!decks[index].loaded)throw new Error('Load audio before reversing it.');const reversed=reverse.getAttribute('aria-pressed')!=='true';engine.deck(index,{reverse:reversed});reverse.setAttribute('aria-pressed',String(reversed));}));
+  reverse.addEventListener('click',guarded(()=>{if(!decks[index].loaded)throw new Error('Load audio before reversing it.');const reversed=reverse.getAttribute('aria-pressed')!=='true';engine.deck(index,{reverse:reversed});compositionChanged();reverse.setAttribute('aria-pressed',String(reversed));}));
 }
 function drawWave(index) {
   const data=canvasContext($(`#wave${index}`));if(!data)return;const {ctx,w,h}=data;ctx.clearRect(0,0,w,h);ctx.strokeStyle=getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();ctx.lineWidth=1.5;
@@ -421,7 +422,7 @@ function drawWave(index) {
   ctx.beginPath();for(let i=0;i<peaks.length;i++){const entry=peaks[i],peak=Array.isArray(entry)?Math.max(...entry.map(Math.abs)):Math.abs(Number(entry)||0);const x=i/peaks.length*w,a=clamp(peak,0,1)*(h*.43);ctx.moveTo(x,h/2-a);ctx.lineTo(x,h/2+a);}ctx.stroke();
 }
 buildDeck(0);buildDeck(1);
-$('#crossfader').addEventListener('input',guarded(e=>engine.crossfade(Number(e.target.value))));
+$('#crossfader').addEventListener('input',guarded(e=>{engine.crossfade(Number(e.target.value));compositionChanged();}));
 for(const name of Object.keys(EXAMPLES)){const o=make('option','',name);o.value=name;$('#codeExample').append(o);}
 $('#codeEditor').value=code;
 $('#codeEditor').maxLength=64000;
@@ -441,13 +442,14 @@ $('#exportCode').addEventListener('click',guarded(()=>download(new Blob([$('#cod
 $('#exportProject').addEventListener('click',guarded(async()=>{await download(new Blob([JSON.stringify({version:1,settings,code},null,2)],{type:'application/json'}),'boombox-project.json');announce('Project export opened. Choose a location to save.','#settingsStatus');},'#settingsStatus'));
 $('#importProject').addEventListener('change',guarded(async e=>{
   const file=e.target.files[0];if(!file)return;
-  try {if(file.size>256000)throw new Error('Project JSON must be smaller than 256 KB.');const parsed=JSON.parse(await file.text());if(parsed.version!==1||!parsed.settings)throw new Error('Unsupported project. Expected Boombox project version 1.');const imported=safeSettings(parsed.settings);const importedCode=Object.prototype.hasOwnProperty.call(parsed,'code')?safeCode(parsed.code):code;stopAll();settings=imported;code=importedCode;$('#codeEditor').value=code;updateSound();renderSettings();announce('Project imported. Audio files are not part of JSON projects.','#settingsStatus');}finally{e.target.value='';}
+  const token=tracksUI?.invalidate();replacementGeneration++;playbackGeneration++;
+  try {if(file.size>256000)throw new Error('Project JSON must be smaller than 256 KB.');const parsed=JSON.parse(await file.text());if(parsed.version!==1||!parsed.settings)throw new Error('Unsupported project. Expected Boombox project version 1.');const imported=safeSettings(parsed.settings);const importedCode=Object.prototype.hasOwnProperty.call(parsed,'code')?safeCode(parsed.code):code;if(tracksUI&&!tracksUI.isCurrent(token))return;stopAll();settings=imported;code=importedCode;$('#codeEditor').value=code;updateSound();renderSettings();announce('Project imported. Audio files are not part of JSON projects.','#settingsStatus');}finally{e.target.value='';}
 },'#settingsStatus'));
 $('#exportWav').addEventListener('click',guarded(async()=>{const button=$('#exportWav');button.disabled=true;announce('Rendering the groovebox…','#exportStatus');try{await initAudio();const seconds=Number($('#exportLength').value),blob=await engine.exportWav(seconds);await download(blob,`boombox-${seconds}s.wav`);announce('WAV export opened. Choose a location to save.','#exportStatus');}finally{button.disabled=false;}},'#exportStatus'));
 if(typeof engine.startRecording==='function'&&typeof engine.stopRecording==='function') {
   $('#recordMix').hidden=false;$('#recordMix').addEventListener('click',guarded(async()=>{await initAudio();if(recording){const blob=await engine.stopRecording();recording=false;await download(blob,`boombox-live.${blob.type?.includes('ogg')?'ogg':blob.type?.includes('wav')?'wav':'webm'}`);$('#recordMix').textContent='● Record live mix';announce('Recording export opened.','#exportStatus');}else{await engine.startRecording();recording=true;$('#recordMix').textContent='■ Finish recording';announce('Recording live output. Keep the app in the foreground.','#exportStatus');}},'#exportStatus'));
 }
-$('#resetProject').addEventListener('click',()=>{if(!confirm('Reset sound and pattern? Your appearance preferences will stay.'))return;stopAll();settings=defaultSettings();updateSound();renderSettings();announce('Sound reset.','#settingsStatus');});
+$('#resetProject').addEventListener('click',()=>{if(!confirm('Reset sound and pattern? Your appearance preferences will stay.'))return;tracksUI?.invalidate();replacementGeneration++;stopAll();settings=defaultSettings();updateSound();renderSettings();announce('Sound reset.','#settingsStatus');});
 async function offlineRequest(type) {
   if(!('serviceWorker' in navigator))throw new Error('Offline caching requires a supported browser and HTTPS or localhost.');
   let deadline;
@@ -467,8 +469,54 @@ if(window.BoomboxAndroid&&location.origin==='https://boombox.local') {
 } else if('serviceWorker' in navigator)offlineRequest('CHECK_OFFLINE').then(showOffline).catch(error=>{$('#offlineStatus').textContent=errorMessage(error);});
 // Keep the focused control clear of the fixed transport without scrolling the whole page sideways.
 document.addEventListener('focusin',e=>{if(e.target.closest('dialog,.transport')||!e.target.getBoundingClientRect)return;requestAnimationFrame(()=>{const bottom=e.target.getBoundingClientRect().bottom,top=$('.transport').getBoundingClientRect().top;if(bottom>top-12)window.scrollBy(0,bottom-top+20);});});
+function deckPeaks(buffer) {
+  const data=buffer.getChannelData(0);return Array.from({length:160},(_,i)=>{let peak=0;for(let j=Math.floor(i*data.length/160);j<Math.floor((i+1)*data.length/160);j++)peak=Math.max(peak,Math.abs(data[j]));return peak;});
+}
+function installDeck(i,buffer,file,metadata,manifest) {
+  const controls=metadata||{gain:.8,rate:1,cutoff:20000,low:0,mid:0,high:0,start:0,end:1,reverse:false};
+  engine.deck(i,{playing:false});Object.assign(engine.decks[i],{buffer:buffer||null,reversed:null,...controls,playing:false});
+  const d=decks[i];Object.assign(d,controls,{file:file||null,expectedAssetId:!buffer?metadata?.assetId||null:null,manifest,loaded:!!buffer,playing:false,duration:buffer?.duration||0,peaks:buffer?deckPeaks(buffer):[]});
+  $(`#deckName${i}`).textContent=buffer?`${manifest?.name||file?.name||'Local audio'} · ${buffer.duration.toFixed(1)}s`:metadata?'Missing audio · reattach the matching original file':'No audio loaded';
+  const play=$(`#deckPlay${i}`);play.textContent='▶ Play';play.setAttribute('aria-pressed','false');$(`#deckReverse${i}`).setAttribute('aria-pressed',String(controls.reverse));
+  for(const key of ['gain','rate','cutoff','low','mid','high']){const label=$(`[data-deck-index="${i}"] [data-deck-control="${key}"]`);label.querySelector('input').value=controls[key];label.querySelector('output').textContent=key==='gain'?`${Math.round(controls[key]*100)}%`:key==='rate'?`${controls[key].toFixed(2)}×`:key==='cutoff'?`${Math.round(controls[key])} Hz`:`${controls[key]} dB`;}
+  for(const key of ['start','end']){const input=$(`#deck${i}${key}`);input.max=d.duration;input.value=controls[key]*d.duration;}
+  drawWave(i);compositionChanged();
+}
+tracksUI=setupTracks({
+  download,
+  beforeReplace:()=>{replacementGeneration++;playbackGeneration++;},
+  activeParts:()=>({groove:engine.playing,code:!!engine.code,decks:engine.decks.map(d=>!!d.playing)}),
+  snapshot:()=>({settings:JSON.parse(JSON.stringify(engine.settings)),code:$('#codeEditor').value,crossfade:engine.fade,decks:decks.map((d,i)=>({file:d.file,expectedAssetId:d.expectedAssetId,manifest:d.manifest,controls:Object.fromEntries(['gain','rate','cutoff','low','mid','high','start','end','reverse'].map(k=>[k,engine.decks[i][k]]))}))}),
+  apply:({track,assets,buffers})=>{stopAll();settings=track.settings;code=track.code;$('#codeEditor').value=code;engine.update(settings);for(let i=0;i<2;i++){const metadata=track.decks[i],manifest=track.assets.find(a=>a.id===metadata?.assetId);installDeck(i,buffers.get(metadata?.assetId),assets.get(metadata?.assetId),metadata,manifest);}engine.crossfade(track.crossfade);$('#crossfader').value=track.crossfade;persist();renderSettings();},
+  play:p=>{
+    // Everything that can fail synchronously is checked before creating/resuming audio.
+    for(let i=0;i<2;i++)if(p.decks[i]&&!decks[i].loaded)throw new Error(`Deck ${i?'B':'A'} is missing audio. Reattach its matching original in Remix.`);
+    const program=p.code?compile($('#codeEditor').value):null;
+    stopAll();
+    const token=playbackGeneration, current=()=>token===playbackGeneration;
+    // Resume in this gesture; serialize starts so stale cleanup cannot stop a newer track.
+    const ready=initAudio();
+    ready.catch(()=>{}); // The queued task below reports errors to the track UI.
+    trackPlaybackTask=trackPlaybackTask.catch(()=>{}).then(async()=>{
+      await ready;if(!current())return;
+      if(p.groove){
+        await engine.play();
+        if(!current()){engine.pause();syncPlay();return;}
+        audioTick=engine.context.currentTime;cadenceTimer=setInterval(variationTick,250);
+      }
+      if(program){
+        await engine.runCode(program);
+        if(!current()){engine.stopCode();syncPlay();return;}
+      }
+      for(let i=0;i<2;i++)if(p.decks[i]){engine.deck(i,{playing:true});decks[i].playing=true;$(`#deckPlay${i}`).textContent='Ⅱ Pause';$(`#deckPlay${i}`).setAttribute('aria-pressed','true');}
+      syncPlay();announce('Selected track layers playing.');
+    });
+    return trackPlaybackTask;
+  }
+});
+window.boombox.tracks=tracksUI;
 console.info('[boombox-init] rendering controls');
-renderSettings();persist();saveLook();syncPlay();decks.forEach((d,i)=>drawWave(i));
+renderSettings();if(!pendingTrackLink)persist();saveLook();syncPlay();decks.forEach((d,i)=>drawWave(i));
 console.info('[boombox-init] controls rendered');
 const chromium=/Chrom(?:e|ium)\/(\d+)/.exec(navigator.userAgent);
 if(chromium&&Number(chromium[1])<90)announce('Please update Android System WebView / Chrome to Chromium 90 or newer. This instrument requires a modern browser.');
@@ -487,4 +535,5 @@ $('#copyDiagnostics').addEventListener('click',async()=>{
 });
 $$('[data-open="helpSheet"]').forEach(button=>button.addEventListener('click',renderDiagnostics));
 renderDiagnostics();
+await tracksUI.initialize();
 document.documentElement.dataset.ready='true';
