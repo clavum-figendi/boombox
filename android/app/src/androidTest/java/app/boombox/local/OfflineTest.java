@@ -68,8 +68,8 @@ public class OfflineTest extends Instrumentation {
             (()=>{
               window.__trackProbe={done:false};
               (async()=>{
-                const {normalizeTrack,assetId,encodeLink}=await import('./js/track-format.js');
-                const {TrackStore}=await import('./js/track-store.js');
+                const {normalizeTrack,assetId,encodeLink}=await import('https://boombox.local/js/track-format.js');
+                const {TrackStore}=await import('https://boombox.local/js/track-store.js');
                 const bytes=new ArrayBuffer(44+8000*2),v=new DataView(bytes);
                 const text=(at,s)=>{for(let i=0;i<s.length;i++)v.setUint8(at+i,s.charCodeAt(i));};
                 text(0,'RIFF');v.setUint32(4,bytes.byteLength-8,true);text(8,'WAVE');text(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,8000,true);v.setUint32(28,16000,true);v.setUint16(32,2,true);v.setUint16(34,16,true);text(36,'data');v.setUint32(40,16000,true);
