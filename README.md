@@ -10,6 +10,17 @@ An on-device electronic music instrument: generative groovebox, two local remix 
 
 ## Workspaces
 
+### New in 1.4 — undo, pattern tools, four more genres and a real deck transport
+
+- **Undo / redo** (↶ ↷, or Ctrl/⌘+Z and Shift+Ctrl/⌘+Z) steps back through every groovebox sound change: variations (manual and automatic), genre picks, steps, mixer and effect edits, pattern tools and Reset. A slider drag counts as one step. History covers the current visit and restarts when a project or track is loaded.
+- **Sequencer**: drag across a lane with a mouse or pen to paint or erase steps; arrow keys move between steps; a lane name mutes that voice. **Pattern tools** shift, clear, randomize or evenly spread a chosen number of hits (Euclidean rhythms) on one lane or all, and **Tap tempo** sets the BPM from your taps. Variation never repeats the previous step pattern.
+- **Genres**: Trance, UK garage, Electro and Synthwave join the original eight, each with its own rhythm, instrument set and variation ranges.
+- **Decks**: Pause now holds the playhead and Play continues from it; Stop returns to the loop start. The waveform shows the loop region and a moving playhead; click it to jump within the loop. Reverse continues from the same spot. Drop an audio file on a deck to load it.
+- **Live code**: `play [:c3, :e3, :g3]`, `play chord(:e3, :minor7)`, `play_pattern_timed [:c4, :r, :g4], 0.25`, `play_pattern`, rests (`:r`), `use_transpose` and `use_octave`, plus the Sonic Pi synth names `tb303`, `dsaw`, `blade`, `fm`, `pretty_bell` and `hollow` mapped to the nearest patch. Ctrl/⌘+Enter runs the editor and a syntax error selects its line. New example: *Chord drift*.
+- **Live visuals**: a spectrum of the master output behind the pattern score and a peak meter beside the master slider, both following groovebox, decks and code. They stop with *Moving score* off or reduced-motion on.
+- **Keep screen awake while playing** (Settings) holds a screen wake lock where the browser offers one, only while sound plays in a visible page.
+- Fixes: the drive curve is no longer rebuilt on every unrelated slider move; a typed tempo or seed outside its range now shows the value in use; deck EQ readouts keep their sign after loading a track; the address-bar color follows the palette; an offline-cache update announces itself.
+
 ### New in 1.3 — save, load and share editable tracks
 
 **Tracks** saves a named starting mix containing groovebox settings/patterns, live-code text, selected source layers, both deck sources, loop points, rate, reverse, gain/EQ/filter and crossfader. Choose any combination and use **Play track** to start those layers together; loading never autoplays. Saved tracks use this browser's IndexedDB, including original audio blobs. Export a portable **`.bbx` track file** to move the mix and audio to another browser/device or keep a backup. The older project JSON export remains settings/code-only. Browser storage can be evicted or cleared; an exported file is the portable backup.
@@ -36,11 +47,11 @@ Every visit starts a fresh genre-aware sound: tempo, groove, timbres, voice leve
 
 A skippable first-run guide and a replayable mixer walkthrough explain the six voices, melody, timbre/decay, mute/solo, filter/resonance, drive, delay, reverb and master level. Audio starts only after a playback action.
 
-**Groovebox:** techno, house, drum & bass, psytrance, breakbeat, hardcore, acid and dub recipes; six editable 16-step lanes; seeded musical variation; tempo, key, scale, swing, activity; channel level/mute/solo; synthesizer waveform and decay; filter, resonance, drive, delay and reverb; master level and session timer.
+**Groovebox:** techno, house, drum & bass, psytrance, breakbeat, hardcore, acid, dub, trance, UK garage, electro and synthwave recipes; six editable 16-step lanes; seeded musical variation; tempo, key, scale, swing, activity; channel level/mute/solo; synthesizer waveform and decay; filter, resonance, drive, delay and reverb; master level and session timer.
 
 **Remix:** open two tracks from your device. Files are decoded and processed in memory, never uploaded. Waveforms, deck transport, loop boundaries, playback rate, reverse, three-band EQ, filtering and crossfade support manual mixing over synthesized music. This is sample/deck remixing, not AI stem separation, automatic beat detection or pitch-preserving time stretching. Rate changes alter pitch. Browser audio codec support varies; WAV is the most portable interchange format. Large decoded tracks may exceed phone memory.
 
-**Live code:** write musical loops using `use_bpm`, `use_synth`, `live_loop`, `play`, `sample`, `sleep` and bounded repetitions. Boombox renders them through its own Web Audio instruments. Start with the included examples, consult the command reference and export your performance as `.rb`.
+**Live code:** write musical loops using `use_bpm`, `use_synth`, `live_loop`, `play` (notes, lists and chords), `play_pattern_timed`, `sample`, `sleep`, `use_transpose` and bounded repetitions. Boombox renders them through its own Web Audio instruments. Start with the included examples, consult the command reference and export your performance as `.rb`.
 
 Legacy project JSON saves settings, sequence and code, **not imported audio**; use the full track `.bbx` format for portable audio-inclusive saves. Browser storage is origin-scoped: data does not automatically transfer between the web app, another browser and the APK.
 
@@ -70,6 +81,7 @@ python tests/tracks_ui_test.py
 python tests/track_layers_test.py
 python tests/tracks_offline_test.py
 python tests/track_races_test.py
+python tests/workflow_ui_test.py
 ```
 
 Tests use Node's built-in test runner; browser tests require Python Playwright and Chromium. Browser tests render real offline WAV, measure live audio, exercise offline reload and cache repair, and check document width at mobile sizes.

@@ -17,3 +17,14 @@ html[data-theme=light]{color-scheme:light;--bg:#eeeadd;--surface:#f8f5eb;--raise
 @media(max-width:360px){.transport-controls .play{min-width:82px}.transport-controls{gap:5px}#timerButton{width:44px;min-width:44px}#timerButton span{display:none}.master input{width:65px}.top-actions button{padding-inline:8px}.brand{font-size:23px}.genre small{display:none}.stage-title h1{font-size:50px}}
 @supports not (height:1dvh){.sheet{max-height:85vh}}
 @media(max-width:600px){.sequencer{min-width:871px;grid-template-columns:77px repeat(16,44px)}}
+
+/* 1.4: twelve genres, undo/redo, lane mute, pattern tools, level meter, deck playhead */
+.genres{grid-template-columns:repeat(6,minmax(0,1fr))}
+.history-control{display:flex;gap:4px}.history-control button{min-width:44px;padding:9px 0;font-size:1.15rem;line-height:1}.history-control button:disabled{cursor:default;opacity:.4}
+button.lane-label{min-height:0;padding:0 4px;border:0;background:none;text-align:left;border-radius:2px}button.lane-label:hover{background:var(--raised)}button.lane-label[aria-pressed=true]{background:none;color:var(--muted);text-decoration:line-through}button.lane-label[aria-pressed=true]:after{content:"MUTE";display:inline-block;text-decoration:none;font:9px var(--mono);color:var(--accent);margin-left:auto}
+.sequencer{touch-action:pan-x pan-y}button.step{touch-action:manipulation}
+.pattern-tools{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px;padding:6px 0 14px;border-bottom:1px solid var(--line)}.pattern-tools label{display:flex;flex-direction:column;gap:6px;font:10px var(--mono);color:var(--muted);text-transform:uppercase;letter-spacing:.06em}.pattern-tools select,.pattern-tools input{min-height:44px}.pattern-tools input{width:72px;background:var(--surface);border:1px solid var(--line);border-radius:4px;padding:9px;font:14px var(--mono);color:var(--ink)}.pattern-tools #tapTempo{margin-left:auto}
+.master-label{display:flex;align-items:center;gap:8px}.meter{display:inline-block;width:46px;height:5px;border-radius:3px;background:var(--line);overflow:hidden}.meter i{display:block;height:100%;background:var(--lime);transform:scaleX(0);transform-origin:left}
+.waveform{cursor:pointer;touch-action:manipulation}.deck.dropping{outline:2px dashed var(--lime);outline-offset:6px}
+@media(max-width:1000px){.genres{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(max-width:600px){.history-control button{flex:0 0 44px}.pattern-tools button{flex:1 1 auto;font-size:12px;padding:9px 10px}.pattern-tools #tapTempo{margin-left:0}.master-label{gap:5px}.meter{width:30px}}

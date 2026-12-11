@@ -35,7 +35,9 @@ const STYLE_INSTRUMENTS={
  techno:['kick_808','rim','hat_closed','sub','pluck','glass_pad'],house:['kick_909','clap','hat_open','sub','organ','organ'],
  dnb:['kick_909','snare','hat_closed','reese','fm_bell','glass_pad'],psytrance:['kick_909','clap','hat_closed','acid','supersaw','glass_pad'],
  breakbeat:['kick_909','snare','hat_open','reese','pluck','glass_pad'],hardcore:['kick_industrial','snare','hat_metallic','reese','supersaw','glass_pad'],
- acid:['kick_808','clap','hat_closed','acid','pluck','glass_pad'],dub:['kick_808','rim','hat_open','sub','organ','glass_pad']
+ acid:['kick_808','clap','hat_closed','acid','pluck','glass_pad'],dub:['kick_808','rim','hat_open','sub','organ','glass_pad'],
+ trance:['kick_909','clap','hat_open','sub','supersaw','glass_pad'],garage:['kick_909','rim','hat_closed','sub','organ','organ'],
+ electro:['kick_808','clap','hat_closed','pluck','fm_bell','glass_pad'],synthwave:['kick_909','snare','hat_closed','sub','supersaw','glass_pad']
 };
 const clamp=(n,min,max)=>Math.max(min,Math.min(max,Number.isFinite(Number(n))?Number(n):min));
 const rng=seed=>()=>{seed=(Math.imul(1664525,seed)+1013904223)>>>0;return seed/4294967296;};
@@ -47,7 +49,11 @@ export const STYLES={
  breakbeat:{name:'Breakbeat',bpm:136,description:'Syncopated drums and angular bass movement.'},
  hardcore:{name:'Hardcore',bpm:180,description:'Distorted kicks, rapid hats and sharp rave leads.'},
  acid:{name:'Acid',bpm:138,description:'Resonant squelch over a stripped machine rhythm.'},
- dub:{name:'Dub',bpm:72,description:'Spacious one-drop drums, deep bass and echo chords.'}
+ dub:{name:'Dub',bpm:72,description:'Spacious one-drop drums, deep bass and echo chords.'},
+ trance:{name:'Trance',bpm:138,description:'Four-on-the-floor drive, offbeat bass and soaring arpeggios.'},
+ garage:{name:'UK garage',bpm:132,description:'Skipping two-step kicks, shuffled hats and organ stabs.'},
+ electro:{name:'Electro',bpm:128,description:'Syncopated 808 funk, robotic bass and crisp machine claps.'},
+ synthwave:{name:'Synthwave',bpm:100,description:'A steady neon pulse, eighth-note bass and nostalgic leads.'}
 };
 const RHYTHMS={
  techno:['0,4,8,12','4,12','2,6,10,14','0,3,6,8,11,14','7,15','0'],
@@ -57,8 +63,17 @@ const RHYTHMS={
  breakbeat:['0,3,8,10','4,12','0,2,5,6,8,10,13,14','0,3,6,10,13','2,5,11,14','0,10'],
  hardcore:['0,4,8,12','4,12','0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15','0,2,4,6,8,10,12,14','0,3,6,8,11,14','0,8'],
  acid:['0,4,8,12','4,12','2,6,10,14','0,1,3,4,6,7,8,10,12,13,15','3,11','0'],
- dub:['8','8','2,6,10,14','0,6,10','6,14','4,12']
+ dub:['8','8','2,6,10,14','0,6,10','6,14','4,12'],
+ trance:['0,4,8,12','4,12','2,6,10,14','2,6,10,14','0,3,6,8,11,14','0,8'],
+ garage:['0,10','4,12','2,5,6,10,13,14','0,3,7,10','2,7,11','0,8'],
+ electro:['0,6,10','4,12','0,2,4,6,8,10,12,14','0,3,6,7,10,13','2,9,14','0'],
+ synthwave:['0,4,8,12','4,12','0,2,4,6,8,10,12,14','0,2,4,6,8,10,12,14','0,6,10,12','0,8']
 };
+const STYLE_FX={
+ house:{swing:.16},breakbeat:{swing:.1},garage:{swing:.2},hardcore:{drive:.7},acid:{cutoff:1700,resonance:12},dub:{cutoff:1400,delay:.5,reverb:.35},
+ trance:{cutoff:5200,delay:.3,reverb:.26},electro:{cutoff:3600,drive:.24},synthwave:{cutoff:4200,delay:.24,reverb:.28}
+};
+const SINE_BASS=['dub','dnb','garage'];
 export function defaultSettings(){
  const settings=applyStyle({seed:42,master:.85},'techno');
  for(const channel of Object.values(settings.channels))channel.instrument='classic';
@@ -68,10 +83,10 @@ export function applyStyle(settings,key){
  if(!Object.prototype.hasOwnProperty.call(STYLES,key)) throw new RangeError(`Unknown style: ${key}`);
  settings.style=key;settings.bpm=STYLES[key].bpm;
  settings.patterns=Object.fromEntries(CHANNELS.map((name,i)=>[name,Array.from({length:16},(_,step)=>RHYTHMS[key][i].split(',').map(Number).includes(step))]));
- Object.assign(settings,{swing:key==='house'?.16:key==='breakbeat'?.1:0,cutoff:key==='dub'?1400:key==='acid'?1700:3000,resonance:key==='acid'?12:3,drive:key==='hardcore'?.7:.2,delay:key==='dub'?.5:.2,reverb:key==='dub'?.35:.15});
+ Object.assign(settings,{swing:0,cutoff:3000,resonance:3,drive:.2,delay:.2,reverb:.15},STYLE_FX[key]);
  settings.root=0;settings.scale='minor';settings.density=.65;
  settings.channels=Object.fromEntries(CHANNELS.map((name,i)=>[name,{instrument:STYLE_INSTRUMENTS[key][i],gain:[.8,.55,.32,.55,.3,.2][i],mute:false,solo:false,wave:i===1?'triangle':i<3?'sine':i===5?'triangle':'sawtooth',decay:[.3,.18,.055,.18,.22,1.1][i]}]));
- settings.channels.bass.wave=key==='dub'||key==='dnb'?'sine':'sawtooth';settings.channels.kick.decay=key==='hardcore'?.45:.3;
+ settings.channels.bass.wave=SINE_BASS.includes(key)?'sine':'sawtooth';settings.channels.kick.decay=key==='hardcore'?.45:.3;
  if(key==='techno'){
   Object.assign(settings,{cutoff:1150,resonance:.8,drive:.035,delay:.12,reverb:.12,density:.28});
   Object.assign(settings.channels.kick,{gain:.88,decay:.42});
@@ -90,24 +105,33 @@ const PRESET_VOICES={
  breakbeat:{tempo:[128,142],cutoff:[2000,5500],q:[.8,4],drive:[.1,.3],space:[.1,.28],swing:[.06,.18],density:[.4,.75],scales:['minor','dorian','pentatonic'],gains:[.8,.6,.32,.57,.21,.13],decays:[.28,.2,.06,.2,.23,.95],bass:['triangle','sawtooth'],lead:['triangle','square']},
  hardcore:{tempo:[170,194],cutoff:[3200,7000],q:[1,4],drive:[.5,.82],space:[.04,.16],swing:[0,.025],density:[.65,.95],scales:['minor','phrygian'],gains:[.85,.48,.25,.43,.26,.09],decays:[.42,.14,.036,.13,.19,.7],bass:['sawtooth','square'],lead:['square','sawtooth']},
  acid:{tempo:[130,144],cutoff:[750,2900],q:[8,15],drive:[.16,.38],space:[.13,.32],swing:[0,.12],density:[.28,.6],scales:['minor','phrygian','dorian'],gains:[.79,.43,.26,.63,.14,.09],decays:[.29,.15,.045,.16,.18,.8],bass:['sawtooth','square'],lead:['sawtooth','triangle']},
- dub:{tempo:[66,80],cutoff:[550,1850],q:[.4,2.5],drive:[.015,.1],space:[.32,.49],swing:[.06,.2],density:[.3,.65],scales:['minor','dorian','pentatonic'],gains:[.76,.44,.2,.71,.15,.24],decays:[.4,.24,.075,.4,.32,1.35],bass:['sine','triangle'],lead:['triangle','sine']}
+ dub:{tempo:[66,80],cutoff:[550,1850],q:[.4,2.5],drive:[.015,.1],space:[.32,.49],swing:[.06,.2],density:[.3,.65],scales:['minor','dorian','pentatonic'],gains:[.76,.44,.2,.71,.15,.24],decays:[.4,.24,.075,.4,.32,1.35],bass:['sine','triangle'],lead:['triangle','sine']},
+ trance:{tempo:[134,142],cutoff:[3200,6800],q:[.8,3],drive:[.05,.18],space:[.18,.34],swing:[0,.03],density:[.6,.92],scales:['minor','harmonic_minor','dorian'],gains:[.82,.42,.27,.55,.22,.14],decays:[.28,.15,.07,.14,.2,1.1],bass:['sawtooth','triangle'],lead:['sawtooth','square']},
+ garage:{tempo:[128,136],cutoff:[2400,5600],q:[.7,2.8],drive:[.05,.18],space:[.1,.26],swing:[.14,.24],density:[.45,.8],scales:['minor','dorian','minor_pentatonic'],gains:[.8,.5,.3,.6,.2,.15],decays:[.26,.12,.05,.24,.2,.9],bass:['sine','triangle'],lead:['triangle','sine']},
+ electro:{tempo:[122,132],cutoff:[2600,6200],q:[1,4.5],drive:[.1,.28],space:[.08,.22],swing:[0,.06],density:[.4,.75],scales:['minor','phrygian','blues'],gains:[.84,.5,.28,.58,.2,.1],decays:[.34,.16,.04,.14,.16,.8],bass:['square','sawtooth'],lead:['square','triangle']},
+ synthwave:{tempo:[92,112],cutoff:[2800,6000],q:[.6,2.6],drive:[.04,.16],space:[.16,.32],swing:[0,.04],density:[.5,.85],scales:['minor','major','dorian'],gains:[.8,.5,.24,.56,.24,.18],decays:[.3,.2,.05,.2,.3,1.3],bass:['sawtooth','square'],lead:['sawtooth','triangle']}
 };
+const KICK_VARIANTS={
+ dnb:[[0,6,10],[0,7,10],[0,6,11,14]],breakbeat:[[0,3,8,10],[0,3,9,14],[0,6,8,11]],dub:[[8],[8,14],[6,8]],
+ garage:[[0,10],[0,7,10],[0,10,13]],electro:[[0,6,10],[0,3,10],[0,6,10,14]]
+};
+// A null entry keeps the style's signature bass line untouched.
+const BASS_VARIANTS={
+ psytrance:null,dub:[[0,6,10],[0,7,10],[2,6,12]],acid:[[0,1,3,6,7,8,10,13,15],[0,2,3,4,7,8,11,12,14],[0,1,4,6,8,9,11,14,15]],
+ trance:[[2,6,10,14],[2,3,6,7,10,11,14,15],[1,2,3,5,6,7,9,10,11,13,14,15]],synthwave:[[0,2,4,6,8,10,12,14],[0,2,3,4,6,8,10,11,12,14],[0,3,4,6,8,11,12,14]],
+ default:[[0,3,6,8,11,14],[0,3,7,10,14],[0,6,8,10,15]]
+};
+const DRIVING_MELODIES=['psytrance','hardcore','trance'];
+const BASS_ALTERNATIVES={techno:['sub','classic'],dub:['sub','classic'],garage:['sub','classic'],acid:['acid','pluck'],psytrance:['acid','pluck'],electro:['pluck','acid'],trance:['sub','pluck'],synthwave:['sub','pluck','reese'],default:['reese','sub']};
 function varyPatterns(settings,key,pick,random){
  const set=(name,steps)=>{settings.patterns[name]=Array.from({length:16},(_,i)=>steps.includes(i));};
- const variants={
-  dnb:[[0,6,10],[0,7,10],[0,6,11,14]],
-  breakbeat:[[0,3,8,10],[0,3,9,14],[0,6,8,11]],
-  dub:[[8],[8,14],[6,8]]
- };
- if(variants[key])set('kick',pick(variants[key]));
+ if(KICK_VARIANTS[key])set('kick',pick(KICK_VARIANTS[key]));
  // The backbeat and offbeat hats remain anchors; small ghost notes add motion.
  if(random()<.45&&key!=='dub')settings.patterns.snare[pick([3,11,15])]=true;
  for(const step of [1,3,7,9,11,15])if(random()<(key==='hardcore'?.7:.22))settings.patterns.hat[step]=true;
- if(key!=='psytrance'){
-  const bass=key==='dub'?[[0,6,10],[0,7,10],[2,6,12]]:key==='acid'?[[0,1,3,6,7,8,10,13,15],[0,2,3,4,7,8,11,12,14],[0,1,4,6,8,9,11,14,15]]:[[0,3,6,8,11,14],[0,3,7,10,14],[0,6,8,10,15]];
-  set('bass',pick(bass));
- }
- const melodies=key==='techno'?[[7],[15],[6,14],[3,11]]:key==='psytrance'||key==='hardcore'?[[0,3,6,9,12,15],[2,4,7,10,12,14],[0,2,5,8,11,14]]:[[2,7,10],[0,6,14],[3,10,15],[2,5,11,14]];
+ const bass=key in BASS_VARIANTS?BASS_VARIANTS[key]:BASS_VARIANTS.default;
+ if(bass)set('bass',pick(bass));
+ const melodies=key==='techno'?[[7],[15],[6,14],[3,11]]:DRIVING_MELODIES.includes(key)?[[0,3,6,9,12,15],[2,4,7,10,12,14],[0,2,5,8,11,14]]:[[2,7,10],[0,6,14],[3,10,15],[2,5,11,14]];
  set('lead',pick(melodies));set('pad',pick(key==='techno'?[[0],[8],[12]]:[[0],[0,8],[4,12],[2,10]]));
 }
 /** Mutate a complete genre preset; explicit seeds are reproducible across prior states. */
@@ -127,7 +151,7 @@ export function randomizePreset(settings,key,seed){
   c.gain=Math.min(.95,p.gains[i]*(.8+.28*energy+.12*random()));
   c.decay=clamp(p.decays[i]*(.8+.4*random()),.03,1.8);
   c.wave=name==='bass'?pick(p.bass):name==='lead'?pick(p.lead):name==='pad'?pick(['sine','triangle']):name==='snare'?pick(['sine','triangle']):'sine';
-  const alternatives=name==='kick'?(key==='hardcore'?['kick_industrial','kick_909']:['kick_808','kick_909']):name==='snare'?['snare','clap','rim']:name==='hat'?['hat_closed','hat_open','hat_metallic']:name==='bass'?(key==='techno'||key==='dub'?['sub','classic']:key==='acid'||key==='psytrance'?['acid','pluck']:['reese','sub']):name==='lead'?(key==='techno'?['pluck','classic']:['pluck','fm_bell','organ','supersaw']):['glass_pad','organ','classic'];
+  const alternatives=name==='kick'?(key==='hardcore'?['kick_industrial','kick_909']:['kick_808','kick_909']):name==='snare'?['snare','clap','rim']:name==='hat'?['hat_closed','hat_open','hat_metallic']:name==='bass'?BASS_ALTERNATIVES[key]||BASS_ALTERNATIVES.default:name==='lead'?(key==='techno'?['pluck','classic']:['pluck','fm_bell','organ','supersaw']):['glass_pad','organ','classic'];
   c.instrument=random()<.65?STYLE_INSTRUMENTS[key][i]:pick(alternatives);
  }
  // Keep the minimal family in the background even at its brightest variation.
@@ -168,9 +192,13 @@ function connectGraph(context,settings,destination){
 function updateGraph(context,g,s,initial=false){
  const set=(param,value)=>initial?param.setValueAtTime(value,context.currentTime):param.setTargetAtTime(value,context.currentTime,.015);
  set(g.filter.frequency,clamp(s.cutoff,40,context.sampleRate*.45));set(g.filter.Q,clamp(s.resonance,.1,18));set(g.master.gain,clamp(s.master,0,1)*.9);
- const amount=clamp(s.drive,0,1)*40, curve=new Float32Array(1024);
- for(let i=0;i<curve.length;i++){const x=i*2/(curve.length-1)-1;curve[i]=Math.tanh(x*(1+amount))/Math.tanh(1+amount);}
- g.drive.curve=curve;g.drive.oversample='2x';
+ const amount=clamp(s.drive,0,1)*40;
+ // Replacing a live shaper curve can click; rebuild it only when Drive itself moved.
+ if(g.driveAmount!==amount){
+  const curve=new Float32Array(1024);
+  for(let i=0;i<curve.length;i++){const x=i*2/(curve.length-1)-1;curve[i]=Math.tanh(x*(1+amount))/Math.tanh(1+amount);}
+  g.drive.curve=curve;g.drive.oversample='2x';g.driveAmount=amount;
+ }
  set(g.delay.delayTime,60/clamp(s.bpm,30,300)*.75);set(g.feedback.gain,.35);set(g.delayMix.gain,clamp(s.delay,0,.8));set(g.reverbMix.gain,clamp(s.reverb,0,1));
  const solo=CHANNELS.some(name=>s.channels[name].solo);
  for(const name of CHANNELS){const c=s.channels[name];set(g.channels[name].gain,c.mute||solo&&!c.solo?0:clamp(c.gain,0,1));}
@@ -258,7 +286,7 @@ export class Engine {
   while(this.nextStep<now+.12){const step=this.tickIndex%16,bar=Math.floor(this.tickIndex/16);for(const event of patternEvents(this.settings,bar).filter(e=>e.step===step))voice(this.context,this.graph,event,this.nextStep+(event.beat-step/4)*beat,this.active);this.stepTimeline.push({step,index:this.tickIndex,time:this.nextStep});this.tickIndex++;this.nextStep+=beat/4;}
  }
  pause(){this._step=this.step;if(this.stepTimeline.length)this.tickIndex=this.stepTimeline[0].index;this.stepTimeline=[];this._playing=false;clearInterval(this.timer);this.timer=null;kill(this.active,'groove');}
- stop(){this.pause();this.tickIndex=0;this._step=0;this.stopCode();for(let i=0;i<2;i++)this.deck(i,{playing:false});}
+ stop(){this.pause();this.tickIndex=0;this._step=0;this.stopCode();for(let i=0;i<2;i++){this.deck(i,{playing:false});this.decks[i].offset=null;}}
  update(settings){this.settings=settings;if(this.graph)updateGraph(this.context,this.graph,settings);}
  trigger(event,time){if(!this.context)throw new Error('Initialize audio first');voice(this.context,this.graph,event,time??this.context.currentTime,this.active,'code');}
  async runCode(compiled){if(!compiled?.loops?.length||!Number.isFinite(compiled.bpm)||compiled.bpm<30||compiled.bpm>300)throw new Error('Invalid compiled code');for(const loop of compiled.loops)if(!Number.isFinite(loop.beats)||loop.beats<=0||!loop.events?.length||loop.events.length>4096)throw new Error('Invalid code loop');await this.init();this.stopCode();const start=this.context.currentTime+.05;this.code={compiled,loops:compiled.loops.map(loop=>({loop,cycle:0,index:0})),start};this._scheduleCode();this.codeTimer=setInterval(()=>this._scheduleCode(),25);}
@@ -271,13 +299,33 @@ export class Engine {
   }
  }
  stopCode(){clearInterval(this.codeTimer);this.codeTimer=null;this.code=null;kill(this.active,'code');}
- async loadTrack(index,file){const d=this.decks[index];if(!d)throw new RangeError('Deck index must be 0 or 1');if(!file||file.size>40*1024*1024||file.size===0)throw new Error('Choose an audio file under 40 MB');await this.init();const decoded=await this.context.decodeAudioData(await file.arrayBuffer());if(decoded.duration>300||decoded.length*decoded.numberOfChannels>28000000)throw new Error('Track limit: 5 minutes / 28 million decoded samples');this.deck(index,{playing:false});d.buffer=decoded;d.reversed=null;d.start=0;d.end=1;const data=decoded.getChannelData(0),peaks=Array.from({length:160},(_,i)=>{const start=Math.floor(i*data.length/160),end=Math.floor((i+1)*data.length/160);let peak=0;for(let j=start;j<end;j++)peak=Math.max(peak,Math.abs(data[j]));return peak;});return {name:file.name||'Local audio',duration:decoded.duration,peaks};}
- deck(index,options={}){const d=this.decks[index];if(!d)throw new RangeError('Deck index must be 0 or 1');const restart=['start','end','reverse'].some(k=>k in options&&options[k]!==d[k]);Object.assign(d,options);if(!this.context)return;d.gain=clamp(d.gain,0,1);d.rate=clamp(d.rate,.25,2);d.start=clamp(d.start,0,.99);d.end=clamp(d.end,d.start+.01,1);
-  if(d.source&&(!d.playing||restart)){d.source.onended=null;try{d.source.stop();}catch{}d.source.disconnect();d.source=null;for(const node of d.nodes||[])node.disconnect();d.nodes=[];}
+ async loadTrack(index,file){const d=this.decks[index];if(!d)throw new RangeError('Deck index must be 0 or 1');if(!file||file.size>40*1024*1024||file.size===0)throw new Error('Choose an audio file under 40 MB');await this.init();const decoded=await this.context.decodeAudioData(await file.arrayBuffer());if(decoded.duration>300||decoded.length*decoded.numberOfChannels>28000000)throw new Error('Track limit: 5 minutes / 28 million decoded samples');this.deck(index,{playing:false});d.buffer=decoded;d.reversed=null;d.offset=null;d.start=0;d.end=1;const data=decoded.getChannelData(0),peaks=Array.from({length:160},(_,i)=>{const start=Math.floor(i*data.length/160),end=Math.floor((i+1)*data.length/160);let peak=0;for(let j=start;j<end;j++)peak=Math.max(peak,Math.abs(data[j]));return peak;});return {name:file.name||'Local audio',duration:decoded.duration,peaks};}
+ _deck(index){const d=this.decks[index];if(!d)throw new RangeError('Deck index must be 0 or 1');return d;}
+ _releaseDeck(d){if(!d.source)return;d.source.onended=null;try{d.source.stop();}catch{}d.source.disconnect();d.source=null;for(const node of d.nodes||[])node.disconnect();d.nodes=[];}
+ /** Seconds into the buffer being played (the reversed copy when reversing), wrapped into the loop. */
+ _deckOffset(d){
+  const duration=d.buffer.duration,from=(d.reverse?1-d.end:d.start)*duration,span=(d.reverse?1-d.start:d.end)*duration-from;
+  const at=(d.offset??from)+(d.source?(this.context.currentTime-d.anchor)*d.rate:0);
+  return at>=from&&span>0?from+(at-from)%span:from;
+ }
+ /** Playhead as a 0–1 fraction of the original (forward) track; null without audio. */
+ deckProgress(index){const d=this._deck(index);if(!d.buffer)return null;const fraction=this._deckOffset(d)/d.buffer.duration;return d.reverse?1-fraction:fraction;}
+ /** Move the playhead to a forward-track fraction inside the loop; a playing deck continues from there. */
+ seekDeck(index,fraction){const d=this._deck(index);if(!d.buffer)return;const at=clamp(fraction,d.start,Math.max(d.start,d.end-.001));d.offset=(d.reverse?1-at:at)*d.buffer.duration;this._releaseDeck(d);this.deck(index);}
+ /** Return the playhead to the loop start, as Stop (unlike Pause) does. */
+ rewindDeck(index){const d=this._deck(index);d.offset=null;this._releaseDeck(d);this.deck(index);}
+ deck(index,options={}){const d=this._deck(index),restart=['start','end','reverse'].some(k=>k in options&&options[k]!==d[k]),flipped='reverse' in options&&!!options.reverse!==!!d.reverse;
+  // Read the playhead with the old rate/direction before applying the new controls.
+  const at=d.buffer&&(d.source||d.offset!=null)?this._deckOffset(d):null;
+  Object.assign(d,options);if(at!==null)d.offset=flipped?d.buffer.duration-at:at;
+  if(!this.context)return;d.anchor=this.context.currentTime;d.gain=clamp(d.gain,0,1);d.rate=clamp(d.rate,.25,2);d.start=clamp(d.start,0,.99);d.end=clamp(d.end,d.start+.01,1);
+  if(!d.playing||restart)this._releaseDeck(d);
   if(d.playing&&d.buffer&&!d.source){if(d.reverse&&!d.reversed){d.reversed=this.context.createBuffer(d.buffer.numberOfChannels,d.buffer.length,d.buffer.sampleRate);for(let ch=0;ch<d.buffer.numberOfChannels;ch++)d.reversed.getChannelData(ch).set(d.buffer.getChannelData(ch).slice().reverse());}
    const source=this.context.createBufferSource();source.buffer=d.reverse?d.reversed:d.buffer;source.loop=true;
    d.eq=['lowshelf','peaking','highshelf','lowpass'].map((type,i)=>{const node=this.context.createBiquadFilter();node.type=type;node.frequency.value=[200,1000,4000,18000][i];return node;});d.output=this.context.createGain();d.nodes=[...d.eq,d.output];source.connect(d.eq[0]);d.eq.forEach((node,i)=>node.connect(d.eq[i+1]||d.output));d.output.connect(this.graph.input);d.source=source;
-   source.loopStart=(d.reverse?1-d.end:d.start)*d.buffer.duration;source.loopEnd=(d.reverse?1-d.start:d.end)*d.buffer.duration;source.start(0,source.loopStart);
+   source.loopStart=(d.reverse?1-d.end:d.start)*d.buffer.duration;source.loopEnd=(d.reverse?1-d.start:d.end)*d.buffer.duration;
+   // Pause keeps the playhead; a position outside the (possibly moved) loop restarts at its start.
+   if(d.offset==null||d.offset<source.loopStart||d.offset>=source.loopEnd)d.offset=source.loopStart;source.start(0,d.offset);
   }
   if(d.source){d.source.playbackRate.setTargetAtTime(d.rate,this.context.currentTime,.02);for(let i=0;i<3;i++)d.eq[i].gain.setTargetAtTime(clamp(d[['low','mid','high'][i]],-24,12),this.context.currentTime,.02);d.eq[3].frequency.setTargetAtTime(clamp(d.cutoff,40,this.context.sampleRate*.45),this.context.currentTime,.02);this.crossfade(this.fade);}
  }

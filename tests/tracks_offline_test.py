@@ -21,7 +21,7 @@ with sync_playwright() as p:
     report=page.evaluate("""async()=>{
       async function request(type){return new Promise(resolve=>{const c=new MessageChannel();c.port1.onmessage=e=>resolve(e.data);navigator.serviceWorker.controller.postMessage({type},[c.port2]);});}
       const before=await request('CHECK_OFFLINE');if(!before.ready)throw Error('Initial cache incomplete');
-      const key=(await caches.keys()).find(k=>k.startsWith('boombox-')&&k.endsWith('1.3.0'));
+      const key=(await caches.keys()).find(k=>k.startsWith('boombox-')&&k.endsWith('1.4.0'));
       const cache=await caches.open(key);await cache.delete(new URL('./js/tracks-ui.js',location.href));
       const damaged=await request('CHECK_OFFLINE');if(damaged.ready||!damaged.missing.some(u=>u.endsWith('/tracks-ui.js')))throw Error('Missing track UI was not detected');
       const repaired=await request('SAVE_OFFLINE');if(!repaired.ready)throw Error('Repair failed');

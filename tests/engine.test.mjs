@@ -17,7 +17,7 @@ test('styles generate distinct deterministic musical patterns without shared sta
   assert(events.every(e=>e.beat>=0 && e.beat<4 && Number.isFinite(e.amp)));
   signatures.add(JSON.stringify(settings.patterns));
  }
- assert.equal(signatures.size,8); assert.equal(other.style,'techno');
+ assert.equal(signatures.size,Object.keys(STYLES).length); assert.equal(other.style,'techno');
  assert.throws(()=>applyStyle(settings,'missing'),/style/i);
  const engine=new Engine(other); assert.equal(engine.playing,false); engine.stop();
 });
