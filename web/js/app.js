@@ -4,6 +4,7 @@ import { VariationClock } from './variation.js';
 import { normalizeSettings as safeSettings, assetId } from './track-format.js';
 import { setupTracks } from './tracks-ui.js';
 import { History } from './history.js';
+import { Surface } from './canvas.js';
 import { shiftPattern, euclidPattern, randomPattern } from './pattern-tools.js';
 let tracksUI;
 let playbackGeneration=0, trackPlaybackTask=Promise.resolve();
@@ -13,6 +14,9 @@ const pendingTrackLink = location.hash.startsWith('#bbx=');
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
+// Writing an unchanged value still costs a style pass, so these compare first.
+const setText = (node,text) => { if(node.textContent!==text)node.textContent=text; };
+const setAttribute = (element,name,value) => { value=String(value);if(element.getAttribute(name)!==value)element.setAttribute(name,value); };
 const LANES = ['kick', 'snare', 'hat', 'bass', 'lead', 'pad'];
 const STORE = 'boombox.project.v1', LOOK = 'boombox.look.v1';
 const VISITS = 'boombox.freshVisits.v1', WELCOME = 'boombox.welcome.v1';
@@ -50,7 +54,7 @@ try {
   if (saved) variationClock.configure({minutes:saved.minutes, enabled:saved.enabled});
 } catch { /* Invalid local preferences leave automatic variation off. */ }
 let cadenceTimer = null, audioTick = null, cadenceEpoch = null;
-let raf = 0, lastStep = -1, started = false;
+let raf = 0, visualTimer = 0, lastStep = -1, started = false;
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const decks = [{loaded:false,playing:false,duration:0,peaks:[]},{loaded:false,playing:false,duration:0,peaks:[]}];
 function announce(message, target = '#status') { $(target).textContent = message; }
@@ -100,12 +104,20 @@ const history = new History();
 history.reset(JSON.stringify(settings));
 window.boombox = { engine, variationClock, variationTick, get settings() { return settings; } };
 function compositionChanged() { tracksUI?.invalidate(); }
+let unsaved=0, storageFailed=false;
+function save() {
+  clearTimeout(unsaved);unsaved=0;
+  try { localStorage.setItem(STORE,JSON.stringify({version:1,settings,code}));storageFailed=false; }
+  catch { if(!storageFailed)announce('Changes work for this visit, but browser storage is unavailable. Export JSON for a backup.');storageFailed=true; }
+}
+/** Save after a short pause, so that a drag does not serialize the project at every step. Leaving the page saves at once. */
 function persist() {
   compositionChanged();
   if(pendingTrackLink && !tracksUI)return;
-  try { localStorage.setItem(STORE,JSON.stringify({version:1,settings,code})); }
-  catch { announce('Changes work for this visit, but browser storage is unavailable. Export JSON for a backup.'); }
+  clearTimeout(unsaved);unsaved=setTimeout(save,300);
 }
+function saveUnsaved() { if(unsaved)save(); }
+window.addEventListener('pagehide',saveUnsaved);
 /** Apply edited settings. `discrete` marks a single action (a click) rather than part of a slider drag, for undo. */
 function updateSound(discrete=false) { engine.update(settings); history.record(JSON.stringify(settings),performance.now(),!discrete); persist(); syncReadouts(); drawScore(); }
 function timeTravel(state,message) {
@@ -127,13 +139,21 @@ function saveLook() {
   palette=null; $('meta[name="theme-color"]').content=colors().bg;
   try { localStorage.setItem(LOOK,JSON.stringify(look)); }
   catch { announce('Appearance applied for this visit; browser storage is unavailable.','#settingsStatus'); }
-  drawScore(); scheduleVisuals();
+  drawScore(); decks.forEach((_,i)=>drawWave(i)); scheduleVisuals();
 }
 function make(tag,className,text) { const el=document.createElement(tag); if(className)el.className=className; if(text!==undefined)el.textContent=text; return el; }
-function rangeControl(title,value,min,max,step,onInput,format=n=>`${Math.round(n*100)}%`) {
-  const label=make('label','control',title), output=make('output','',format(value)), input=make('input');
-  input.type='range'; input.min=min; input.max=max; input.step=step; input.value=value; input.setAttribute('aria-label',title);
-  label.append(output,input); input.addEventListener('input',()=>{output.textContent=format(Number(input.value));onInput(Number(input.value));}); return label;
+/** A labelled slider. Its `refresh` shows the value that `read` returns now. */
+function rangeControl(title,read,min,max,step,onInput,format=n=>`${Math.round(n*100)}%`) {
+  const label=make('label','control',title), output=make('output'), input=make('input');
+  input.type='range'; input.min=min; input.max=max; input.step=step; input.setAttribute('aria-label',title);
+  label.refresh=()=>{const value=read();input.value=value;setText(output,format(value));};
+  label.append(output,input); input.addEventListener('input',()=>{const value=Number(input.value);setText(output,format(value));onInput(value);}); label.refresh(); return label;
+}
+/** A labelled menu of [value, text, title] entries. */
+function selectControl(title,name,options,onChange) {
+  const label=make('label','control',title), select=make('select');select.setAttribute('aria-label',name);
+  for(const [value,text,hint] of options) { const option=make('option','',text);option.value=value;if(hint)option.title=hint;select.append(option); }
+  select.addEventListener('change',()=>onChange(select.value));label.append(select);return {label,select};
 }
 const genreMarks = {techno:'╎╎╎╎',house:'⌁⌁',dnb:'╱╲╱',psytrance:'⋰⋱',breakbeat:'╎╎·╎',hardcore:'╱╱╱',acid:'∿∿',dub:'◦◯',trance:'⋀⋀⋀',garage:'╎·╎·',electro:'▚▚',synthwave:'≋≋'};
 const voiceHints = {
@@ -145,25 +165,35 @@ const voiceHints = {
   pad:'A sustained chord bed behind the melody. Longer decay lets chords overlap.'
 };
 const toneHints = {wave:'Wave changes tone: sine is round, triangle soft, saw bright, square hollow. Percussion has its own voice shaping.',decay:'Decay is how long a voice rings after each hit, in seconds.'};
+const genreButtons = {};
 const effectHints = {cutoff:'Cutoff removes brightness above this frequency. Lower it for a darker mix.',resonance:'Resonance emphasizes the filter edge. High values can become piercing; start gently.',drive:'Drive adds grit and harmonics to the mix.',delay:'Delay adds rhythmic echoes.',reverb:'Reverb adds a room-like tail and space.'};
 for(const [key,style] of Object.entries(STYLES)) {
   const b=make('button','genre'); b.type='button'; b.dataset.genre=key; b.setAttribute('aria-pressed',String(key===settings.style));
   b.append(make('span','genre-mark',genreMarks[key]||'∿'),make('span','genre-name',style.name),make('small','',String(style.bpm)));
-  b.title=style.description; b.addEventListener('click',()=>{resetCadence();freshSound(key);updateSound(true);renderSettings();announce(`${style.name} variation loaded. Make it yours.`);}); $('#genres').append(b);
+  b.title=style.description; b.addEventListener('click',()=>{resetCadence();freshSound(key);updateSound(true);renderSettings();announce(`${style.name} variation loaded. Make it yours.`);}); genreButtons[key]=b;
 }
+$('#genres').append(...Object.values(genreButtons));
 for (const [id,scale] of Object.entries(SCALES)) { const option=make('option','',scale.name);option.value=id;$('#scale').append(option); }
 ['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'].forEach((note,i)=>{const o=make('option','',note);o.value=i;$('#root').append(o);});
-function renderSequencer() {
-  const grid=$('#sequencer');grid.replaceChildren(make('span'));
-  for(let i=0;i<16;i++)grid.append(make('span',`step-number${i%4===0?' beat':''}`,String(i+1).padStart(2,'0')));
+const laneLabels={}, laneSteps={}, stepColumns=Array.from({length:16},()=>[]);
+{
+  const cells=[make('span'),...stepColumns.map((_,i)=>make('span',`step-number${i%4===0?' beat':''}`,String(i+1).padStart(2,'0')))];
   LANES.forEach((lane,row)=>{
-    const label=make('button','lane-label');label.type='button';label.dataset.muteLane=lane;label.setAttribute('aria-label',`Mute ${lane} lane`);label.title='Mute or unmute this lane';
-    label.setAttribute('aria-pressed',String(settings.channels[lane].mute));label.append(make('small','',String(row+1).padStart(2,'0')),document.createTextNode(lane.toUpperCase()));grid.append(label);
-    for(let i=0;i<16;i++) {
+    const label=laneLabels[lane]=make('button','lane-label');label.type='button';label.dataset.muteLane=lane;label.setAttribute('aria-label',`Mute ${lane} lane`);label.title='Mute or unmute this lane';
+    label.append(make('small','',String(row+1).padStart(2,'0')),document.createTextNode(lane.toUpperCase()));
+    laneSteps[lane]=stepColumns.map((column,i)=>{
       const b=make('button',`step${row>=3?' synth':''}${i%4===0?' quarter':''}`);b.type='button';b.dataset.lane=lane;b.dataset.step=i;
-      b.setAttribute('aria-label',`${lane} step ${i+1}`);b.setAttribute('aria-pressed',String(settings.patterns[lane][i]));grid.append(b);
-    }
-  });lastStep=-1;
+      b.setAttribute('aria-label',`${lane} step ${i+1}`);column.push(b);return b;
+    });
+    cells.push(label,...laneSteps[lane]);
+  });
+  $('#sequencer').append(...cells);
+}
+function syncSequencer() {
+  for(const lane of LANES) {
+    setAttribute(laneLabels[lane],'aria-pressed',settings.channels[lane].mute);
+    laneSteps[lane].forEach((button,i)=>setAttribute(button,'aria-pressed',settings.patterns[lane][i]));
+  }
 }
 // One delegated listener set serves all 96 steps: click/tap toggles, a mouse or pen drag paints along a lane.
 {
@@ -186,7 +216,7 @@ function renderSequencer() {
   for(const type of ['pointerup','pointercancel'])window.addEventListener(type,()=>{paint=null;setTimeout(()=>{pointerHandled=false;});});
   grid.addEventListener('click',e=>{
     const mute=e.target.closest('[data-mute-lane]'), b=stepAt(e.target);
-    if(mute) { const channel=settings.channels[mute.dataset.muteLane];channel.mute=!channel.mute;mute.setAttribute('aria-pressed',String(channel.mute));updateSound(true);renderMixer(); }
+    if(mute) { const channel=settings.channels[mute.dataset.muteLane];channel.mute=!channel.mute;updateSound(true);syncControls(); }
     else if(b&&!pointerHandled) { setStep(b,!settings.patterns[b.dataset.lane][b.dataset.step]);updateSound(true); }
   });
   grid.addEventListener('keydown',e=>{
@@ -194,14 +224,14 @@ function renderSequencer() {
     if(!b||!move||e.ctrlKey||e.altKey||e.metaKey)return;
     e.preventDefault();
     const lane=LANES[clamp(LANES.indexOf(b.dataset.lane)+move[0],0,LANES.length-1)], step=(Number(b.dataset.step)+move[1]+16)%16;
-    grid.querySelector(`.step[data-lane="${lane}"][data-step="${step}"]`).focus();
+    laneSteps[lane][step].focus();
   });
 }
 for(const lane of LANES) { const option=make('option','',lane[0].toUpperCase()+lane.slice(1));option.value=lane;$('#toolLane').append(option); }
 const entropy=()=>crypto.getRandomValues(new Uint32Array(1))[0]/4294967296;
 function transformLanes(transform,message) {
   for(const lane of $('#toolLane').value==='all'?LANES:[$('#toolLane').value])settings.patterns[lane]=transform(settings.patterns[lane],lane);
-  updateSound(true);renderSequencer();announce(message);
+  updateSound(true);syncSequencer();announce(message);
 }
 $('#laneShiftLeft').addEventListener('click',()=>transformLanes(pattern=>shiftPattern(pattern,-1),'Pattern shifted one step earlier.'));
 $('#laneShiftRight').addEventListener('click',()=>transformLanes(pattern=>shiftPattern(pattern,1),'Pattern shifted one step later.'));
@@ -222,40 +252,48 @@ $('#tapTempo').addEventListener('click',()=>{
 });
 $('#undo').addEventListener('click',()=>timeTravel(history.undo(),'Undid the last sound change.'));
 $('#redo').addEventListener('click',()=>timeTravel(history.redo(),'Redid the sound change.'));
-function renderMixer() {
-  $('#mixer').replaceChildren();
-  LANES.forEach(lane=>{
-    const ch=settings.channels[lane], strip=make('section','channel');strip.dataset.channel=lane;strip.append(make('h3','',lane),make('p','fine',voiceHints[lane]));strip.title=voiceHints[lane];
-    const switches=make('div','mute-solo');
-    for(const key of ['mute','solo']) { const b=make('button','',key==='mute'?'M':'S');b.title=key==='mute'?'Mute silences this voice.':'Solo isolates this voice; multiple solos can play together.';b.setAttribute('aria-label',`${key} ${lane}`);b.setAttribute('aria-pressed',String(ch[key]));b.addEventListener('click',()=>{ch[key]=!ch[key];b.setAttribute('aria-pressed',String(ch[key]));updateSound(true);if(key==='mute')$(`[data-mute-lane="${lane}"]`)?.setAttribute('aria-pressed',String(ch.mute));});switches.append(b); }
-    strip.append(switches,rangeControl(`${lane} gain`,ch.gain,0,1,.01,value=>{ch.gain=value;updateSound();}));
-    const instrumentLabel=make('label','control','Instrument'), instrument=make('select');
-    instrument.setAttribute('aria-label',`${lane} instrument`);
-    for (const [id,patch] of Object.entries(INSTRUMENTS)) if(patch.lanes.includes(lane)) {
-      const option=make('option','',patch.name);option.value=id;option.title=patch.description;instrument.append(option);
-    }
-    instrument.value=ch.instrument || 'classic';instrument.title=INSTRUMENTS[instrument.value].description;
-    instrumentLabel.append(instrument);strip.append(instrumentLabel);
-    const label=make('label','control','Wave'), select=make('select');select.setAttribute('aria-label',`${lane} waveform`);
-    WAVES.forEach(w=>{const o=make('option','',w.replace('sawtooth','saw'));o.value=w;select.append(o);});select.value=ch.wave;select.title=toneHints.wave;select.addEventListener('change',()=>{ch.wave=select.value;updateSound(true);});label.append(select);
-    label.hidden=INSTRUMENTS[instrument.value].wave===false;strip.append(label);
-    instrument.addEventListener('change',()=>{ch.instrument=instrument.value;instrument.title=INSTRUMENTS[instrument.value].description;label.hidden=INSTRUMENTS[instrument.value].wave===false;updateSound(true);});
-    const decay=rangeControl(`${lane} decay`,ch.decay,.03,4,.01,value=>{ch.decay=value;updateSound();},n=>`${n.toFixed(2)}s`);decay.title=toneHints.decay;
-    strip.append(decay,make('p','fine','Wave = tone · Decay = ring length'));$('#mixer').append(strip);
-  });
-  $('#effects').replaceChildren();
-  const fx=[['cutoff','Cutoff',40,20000,10,n=>`${Math.round(n)} Hz`],['resonance','Resonance',0,18,.1,n=>n.toFixed(1)],['drive','Drive',0,1,.01],['reverb','Reverb',0,1,.01],['delay','Delay',0,.8,.01]];
-  fx.forEach(([key,title,min,max,step,format])=>{const control=rangeControl(title,settings[key],min,max,step,value=>{settings[key]=value;updateSound();},format);control.dataset.effect=key;control.title=effectHints[key];control.append(make('span','fine',effectHints[key]));$('#effects').append(control);});
+const strips={}, effectControls={}, mixerRefreshers=[];
+function buildStrip(lane) {
+  const channel=()=>settings.channels[lane], strip=strips[lane]=make('section','channel'), switches=make('div','mute-solo');strip.dataset.channel=lane;strip.title=voiceHints[lane];
+  for(const [key,letter,hint] of [['mute','M','Mute silences this voice.'],['solo','S','Solo isolates this voice; multiple solos can play together.']]) {
+    const b=make('button','',letter);b.title=hint;b.setAttribute('aria-label',`${key} ${lane}`);switches.append(b);
+    b.addEventListener('click',()=>{channel()[key]=!channel()[key];updateSound(true);syncControls();});
+    mixerRefreshers.push(()=>setAttribute(b,'aria-pressed',channel()[key]));
+  }
+  const patches=Object.entries(INSTRUMENTS).filter(([,patch])=>patch.lanes.includes(lane)).map(([id,patch])=>[id,patch.name,patch.description]);
+  const instrument=selectControl('Instrument',`${lane} instrument`,patches,value=>{channel().instrument=value;showTone();updateSound(true);});
+  const wave=selectControl('Wave',`${lane} waveform`,WAVES.map(w=>[w,w.replace('sawtooth','saw')]),value=>{channel().wave=value;updateSound(true);});wave.select.title=toneHints.wave;
+  const showTone=()=>{const patch=INSTRUMENTS[instrument.select.value=channel().instrument||'classic'];instrument.select.title=patch.description;wave.select.value=channel().wave;wave.label.hidden=patch.wave===false;};
+  const gain=rangeControl(`${lane} gain`,()=>channel().gain,0,1,.01,value=>{channel().gain=value;updateSound();});
+  const decay=rangeControl(`${lane} decay`,()=>channel().decay,.03,4,.01,value=>{channel().decay=value;updateSound();},n=>`${n.toFixed(2)}s`);decay.title=toneHints.decay;
+  mixerRefreshers.push(gain.refresh,showTone,decay.refresh);
+  strip.append(make('h3','',lane),make('p','fine',voiceHints[lane]),switches,gain,instrument.label,wave.label,decay,make('p','fine','Wave = tone · Decay = ring length'));
 }
+const EFFECTS=[['cutoff','Cutoff',40,20000,10,n=>`${Math.round(n)} Hz`],['resonance','Resonance',0,18,.1,n=>n.toFixed(1)],['drive','Drive',0,1,.01],['reverb','Reverb',0,1,.01],['delay','Delay',0,.8,.01]];
+function refreshMixer() { for(const refresh of mixerRefreshers)refresh(); }
+/** Put every strip and effect in the mixer, whose first opening builds them; the tour borrows some. */
+function placeMixer() {
+  if(!mixerRefreshers.length) {
+    LANES.forEach(buildStrip);
+    for(const [key,title,min,max,step,format] of EFFECTS) {
+      const control=effectControls[key]=rangeControl(title,()=>settings[key],min,max,step,value=>{settings[key]=value;updateSound();},format);
+      control.dataset.effect=key;control.title=effectHints[key];control.append(make('span','fine',effectHints[key]));mixerRefreshers.push(control.refresh);
+    }
+  }
+  $('#mixer').append(...Object.values(strips));$('#effects').append(...Object.values(effectControls));refreshMixer();
+}
+const settingInputs=$$('[data-setting]');
+/** Show the current settings in every control. */
+function syncControls() { for(const input of settingInputs)input.value=settings[input.dataset.setting];syncSequencer();refreshMixer(); }
 function syncReadouts() {
-  const style=STYLES[settings.style]; $('#styleTitle').replaceChildren(document.createTextNode(style.name),make('span','','.'));
-  $('#styleDescription').textContent=style.description;$('#transportStyle').textContent=style.name.toUpperCase();$('#transportBpm').textContent=`${settings.bpm} BPM`;
-  $('#swingValue').textContent=`${Math.round(settings.swing*100)}%`;$('#densityValue').textContent=`${Math.round(settings.density*100)}%`;
-  $$('[data-genre]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.genre===settings.style)));
+  const style=STYLES[settings.style]; setText($('#styleTitle').firstChild,style.name);
+  setText($('#styleDescription'),style.description);setText($('#transportStyle'),style.name.toUpperCase());setText($('#transportBpm'),`${settings.bpm} BPM`);
+  setText($('#swingValue'),`${Math.round(settings.swing*100)}%`);setText($('#densityValue'),`${Math.round(settings.density*100)}%`);
+  for(const [key,button] of Object.entries(genreButtons))setAttribute(button,'aria-pressed',key===settings.style);
   $('#undo').disabled=!history.canUndo;$('#redo').disabled=!history.canRedo;
 }
-function renderSettings() { $$('[data-setting]').forEach(input=>input.value=settings[input.dataset.setting]);syncReadouts();renderSequencer();renderMixer();drawScore(); }
-$$('[data-setting]').forEach(input=>{
+function renderSettings() { syncControls();syncReadouts();drawScore(); }
+settingInputs.forEach(input=>{
   input.addEventListener('input',()=>{
     const key=input.dataset.setting;
     if(key==='scale')settings.scale=input.value;
@@ -273,10 +311,9 @@ $('#variation').addEventListener('click',()=>{
 $$('[data-view]').forEach(b=>b.addEventListener('click',()=>{
   $$('[data-view]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
   ['groove','remix','code'].forEach(v=>$(`#${v}View`).hidden=v!==b.dataset.view);
-  if(b.dataset.view==='remix')decks.forEach((d,i)=>drawWave(i));
 }));
 let opener;
-$$('[data-open]').forEach(b=>b.addEventListener('click',()=>{opener=b;$('#'+b.dataset.open).showModal();}));
+$$('[data-open]').forEach(b=>b.addEventListener('click',()=>{opener=b;if(b.dataset.open==='mixerSheet')placeMixer();$('#'+b.dataset.open).showModal();}));
 $$('dialog').forEach(dialog=>{
   dialog.querySelector('[data-close]').addEventListener('click',()=>dialog.close());
   dialog.addEventListener('click',e=>{if(e.target===dialog){const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close();}});
@@ -304,25 +341,23 @@ function dismissWelcome() {
   $('#welcome').hidden=true;
   try { localStorage.setItem(WELCOME,'seen'); } catch { /* Dismissal still works for this visit. */ }
 }
-try { $('#welcome').hidden=localStorage.getItem(WELCOME)==='seen'; } catch { $('#welcome').hidden=false; }
 $('#dismissWelcome').addEventListener('click',()=>{dismissWelcome();$('#play').focus();});
 function renderTour() {
   const step=tourSteps[tourIndex], controls=$('#tourControls');
-  renderMixer();controls.replaceChildren();
+  placeMixer();controls.replaceChildren();
   $('#tourTitle').textContent=step.title;$('#tourText').textContent=step.text;
   $('#tourProgress').textContent=`INSTRUMENT TOUR / ${tourIndex+1} OF ${tourSteps.length}`;
-  for(const lane of step.voices||[])controls.append($(`#mixer [data-channel="${lane}"]`));
-  for(const effect of step.effects||[])controls.append($(`#effects [data-effect="${effect}"]`));
+  controls.append(...(step.voices||[]).map(lane=>strips[lane]),...(step.effects||[]).map(effect=>effectControls[effect]));
   if(step.melody) {
-    controls.append(rangeControl('Melody density',settings.density,0,1,.01,value=>{settings.density=value;$('#density').value=value;updateSound();}));
+    controls.append(rangeControl('Melody density',()=>settings.density,0,1,.01,value=>{settings.density=value;$('#density').value=value;updateSound();}));
     const steps=make('div','tour-steps');steps.setAttribute('aria-label','Lead melody steps');
     for(let i=0;i<16;i++) {
       const b=make('button','',String(i+1));b.setAttribute('aria-label',`Tour lead step ${i+1}`);b.setAttribute('aria-pressed',String(settings.patterns.lead[i]));
-      b.addEventListener('click',()=>{settings.patterns.lead[i]=!settings.patterns.lead[i];b.setAttribute('aria-pressed',String(settings.patterns.lead[i]));updateSound(true);renderSequencer();});steps.append(b);
+      b.addEventListener('click',()=>{settings.patterns.lead[i]=!settings.patterns.lead[i];b.setAttribute('aria-pressed',String(settings.patterns.lead[i]));updateSound(true);syncSequencer();});steps.append(b);
     }
     controls.append(steps);
   }
-  if(step.master)controls.append(rangeControl('Tour master volume',settings.master,0,1,.01,value=>{settings.master=value;$('#master').value=value;updateSound();}));
+  if(step.master)controls.append(rangeControl('Tour master volume',()=>settings.master,0,1,.01,value=>{settings.master=value;$('#master').value=value;updateSound();}));
   $('#tourBack').disabled=tourIndex===0;$('#tourNext').textContent=tourIndex===tourSteps.length-1?'Done':'Next';
   $('#tourSheet').scrollTop=0;$('#tourTitle').focus();
 }
@@ -337,7 +372,7 @@ $('#melodyQuick').addEventListener('click',e=>openTour(e.currentTarget,2));
 $('#tourNext').addEventListener('click',()=>{if(tourIndex===tourSteps.length-1)$('#tourSheet').close();else {tourIndex++;renderTour();}});
 $('#tourBack').addEventListener('click',()=>{if(tourIndex>0){tourIndex--;renderTour();}});
 $('#tourSkip').addEventListener('click',()=>$('#tourSheet').close());
-$('#tourSheet').addEventListener('close',()=>{renderSettings();tourOpener?.focus();});
+$('#tourSheet').addEventListener('close',()=>{placeMixer();renderSettings();tourOpener?.focus();});
 $('#theme').addEventListener('change',e=>{look.theme=e.target.value;saveLook();});
 $('#textSize').addEventListener('change',e=>{look.textSize=e.target.value;saveLook();});
 $('#motion').addEventListener('change',e=>{look.motion=e.target.checked;saveLook();});
@@ -351,8 +386,8 @@ $('#freshVisits').addEventListener('change',e=>{
 });
 function syncPlay() {
   const playing=engine.playing && engine.context?.state==='running';
-  document.body.classList.toggle('is-playing',playing);$('#play').replaceChildren(document.createTextNode(playing?'Ⅱ ':'▶ '),make('span','',playing?'Pause':'Play'));
-  $('#play').setAttribute('aria-label',playing?'Pause groovebox':'Play groovebox');$('#playState').textContent=playing?'PLAYING':'STANDBY';scheduleVisuals();drawScore();
+  document.body.classList.toggle('is-playing',playing);setText($('#play').firstChild,playing?'Ⅱ ':'▶ ');setText($('#play span'),playing?'Pause':'Play');
+  setAttribute($('#play'),'aria-label',playing?'Pause groovebox':'Play groovebox');setText($('#playState'),playing?'PLAYING':'STANDBY');scheduleVisuals();drawScore();
 }
 const observedContexts = new WeakSet();
 function subscribeAudioContext() {
@@ -395,11 +430,11 @@ document.addEventListener('keydown',e=>{
   const key=e.key?.toLowerCase();
   if((e.ctrlKey||e.metaKey)&&!e.altKey&&(key==='z'||key==='y')&&!e.target.closest('textarea,input:not([type=range]):not([type=checkbox]),[contenteditable]')) {e.preventDefault();$(key==='y'||e.shiftKey?'#redo':'#undo').click();}
 });
-function updateClock() {const seconds=Math.floor(elapsed);$('#elapsed').textContent=`${String(Math.floor(seconds/60)).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}`;}
+function updateClock() {const seconds=Math.floor(elapsed);setText($('#elapsed'),`${String(Math.floor(seconds/60)).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}`);}
 function clearCadenceTimer() { clearInterval(cadenceTimer);cadenceTimer=null;audioTick=null;cadenceEpoch=null; }
 function renderVariationStatus() {
   const seconds=Math.ceil(variationClock.remaining), remaining=`${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}`;
-  $('#variationStatus').textContent=variationClock.enabled ? `Auto variation · ${remaining} ${engine.playing ? 'remaining' : 'on Play / paused'}` : 'Auto variation off';
+  setText($('#variationStatus'),variationClock.enabled ? `Auto variation · ${remaining} ${engine.playing ? 'remaining' : 'on Play / paused'}` : 'Auto variation off');
 }
 function markCadenceStart() { const now=engine.context?.currentTime;cadenceEpoch=Number.isFinite(now)?now:null; }
 function resetCadence() { variationClock.reset();markCadenceStart();renderVariationStatus(); }
@@ -419,7 +454,7 @@ function variationTick() {
       if($('#tourSheet').open)renderTour();
     }
   }
-  renderVariationStatus();updateStep();
+  renderVariationStatus();
 }
 $('#autoVariation').checked=variationClock.enabled;
 $('#variationMinutes').value=variationClock.minutes;
@@ -439,43 +474,51 @@ function configureVariation() {
 }
 $('#autoVariation').addEventListener('change',configureVariation);
 $('#variationMinutes').addEventListener('input',configureVariation);
-setInterval(updateStep,70);
 $('#timer').addEventListener('change',e=>{timer=Number(e.target.value);elapsed=0;updateClock();$('#timerLabel').textContent=timer?`${timer} min`:'No timer';announce(timer?`Timer set for ${timer} minutes of playback.`:'Session timer off.');});
+/** Mark the step that sounds now. */
 function updateStep() {
-  const step=engine.playing?((Number(engine.step)||0)%16+16)%16:-1;if(step===lastStep)return;lastStep=step;
-  $$('.step[aria-current]').forEach(b=>b.removeAttribute('aria-current'));if(step>=0)$$(`.step[data-step="${step}"]`).forEach(b=>b.setAttribute('aria-current','true'));
-  $('#beatReadout').textContent=step>=0?`${String(Math.floor(step/4)+1).padStart(2,'0')} : ${String(step%4+1).padStart(2,'0')}`:'01 : 01';
-  if(!look.motion||reduced.matches)drawScore();
+  const step=engine.playing?((Number(engine.step)||0)%16+16)%16:-1;if(step===lastStep)return;
+  if(lastStep>=0)for(const b of stepColumns[lastStep])b.removeAttribute('aria-current');
+  if(step>=0)for(const b of stepColumns[step])b.setAttribute('aria-current','true');
+  lastStep=step;setText($('#beatReadout'),step>=0?`${String(Math.floor(step/4)+1).padStart(2,'0')} : ${String(step%4+1).padStart(2,'0')}`:'01 : 01');
+  drawScore();
 }
-function canvasContext(canvas) {
-  const r=canvas.getBoundingClientRect();if(!r.width||!r.height)return null;const dpr=Math.min(devicePixelRatio||1,2);
-  if(canvas.width!==Math.round(r.width*dpr)||canvas.height!==Math.round(r.height*dpr)){canvas.width=Math.round(r.width*dpr);canvas.height=Math.round(r.height*dpr);}
-  const ctx=canvas.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);return {ctx,w:r.width,h:r.height};
-}
-const spectrum=new Uint8Array(512), levels=new Float32Array(1024), scoreCanvas=$('#score'), meterFill=$('#meterFill');
 /** True while any layer (groovebox, live code or a deck) is sounding. */
 const audioActive=()=>engine.context?.state==='running'&&(engine.playing||!!engine.code||decks.some(d=>d.playing));
-const animating=()=>audioActive()&&look.motion&&!reduced.matches&&!document.hidden;
+const motionOn=()=>look.motion&&!reduced.matches&&!document.hidden;
+const animating=()=>audioActive()&&motionOn();
+// What moves has a canvas of its own, so that a frame never repaints what stands still.
+const score=new Surface($('#score'),drawScore), spectrum=new Surface($('#spectrum'),()=>{},.25), meter=new Surface($('#meter'),()=>{});
+const bins=new Uint8Array(512), levels=new Float32Array(1024);
+/** Lanes and notes; during playback the sounding step stands out. */
 function drawScore() {
-  const data=canvasContext(scoreCanvas);if(!data)return;const {ctx,w,h}=data,{accent,lime,line}=colors();
-  ctx.clearRect(0,0,w,h);
-  const left=20,right=w-5,top=65,bottom=h-45,cw=(right-left)/16,rh=(bottom-top)/6;
-  const activeMotion=engine.playing&&look.motion&&!reduced.matches&&!document.hidden;
-  if(animating()) {
-    // Live spectrum of the limited master output, behind the pattern: low bins get more room.
-    engine.analyser.getByteFrequencyData(spectrum);
-    const bars=48,bw=(right-left)/bars,ceiling=bottom-top+20;
-    ctx.fillStyle=accent;ctx.globalAlpha=.16;
-    for(let i=0;i<bars;i++) { const level=spectrum[1+Math.floor((i/bars)**2*400)]/255*ceiling;ctx.fillRect(left+i*bw+1,bottom+12-level,bw-2,level); }
+  const palette=colors(),step=engine.playing&&motionOn()?lastStep:-1,patterns=LANES.map(lane=>settings.patterns[lane].reduce((bits,on,i)=>on?bits|1<<i:bits,0));
+  score.draw([palette,step,...patterns],(ctx,w,h)=>{
+    const left=20,top=65,cw=(w-25)/16,rh=(h-110)/6;
+    ctx.globalAlpha=.6;ctx.strokeStyle=palette.line;ctx.lineWidth=.6;ctx.beginPath();
+    LANES.forEach((_,row)=>{const y=top+(row+.5)*rh;ctx.moveTo(left,y);ctx.lineTo(left+16*cw,y);});ctx.stroke();
+    LANES.forEach((lane,row)=>{
+      ctx.fillStyle=row<3?palette.accent:palette.lime;
+      settings.patterns[lane].forEach((on,i)=>{if(on) { ctx.globalAlpha=i===step?1:.6;ctx.fillRect(left+i*cw+3,top+(row+.25)*rh,Math.max(2,cw-9),rh*.5); }});
+    });
+    if(step>=0) { ctx.fillStyle=palette.lime;ctx.globalAlpha=.12;ctx.fillRect(left+step*cw,top-8,cw,6*rh+15); }
     ctx.globalAlpha=1;
-  }
-  LANES.forEach((lane,row)=>{ctx.strokeStyle=line;ctx.lineWidth=.6;ctx.beginPath();ctx.moveTo(left,top+row*rh+rh/2);ctx.lineTo(right,top+row*rh+rh/2);ctx.stroke();for(let i=0;i<16;i++){if(!settings.patterns[lane][i])continue;const x=left+i*cw,y=top+row*rh;ctx.globalAlpha=activeMotion&&i===lastStep?1:.6;ctx.fillStyle=row<3?accent:lime;ctx.fillRect(x+3,y+rh*.25,Math.max(2,cw-9),rh*.5);}});
-  ctx.globalAlpha=1;if(activeMotion&&lastStep>=0){ctx.fillStyle=lime;ctx.globalAlpha=.12;ctx.fillRect(left+lastStep*cw,top-8,cw,bottom-top+15);ctx.globalAlpha=1;}
+  });
+}
+/** Spectrum of the limited master output at this moment, low bins with more room; nothing without a time. */
+function drawSpectrum(now) {
+  spectrum.draw([now],(ctx,w,h)=>{
+    if(now===undefined)return;
+    engine.analyser.getByteFrequencyData(bins);
+    const bars=48,bw=(w-25)/bars;ctx.fillStyle=colors().accent;ctx.globalAlpha=.16;
+    for(let i=0;i<bars;i++) { const level=bins[1+Math.floor((i/bars)**2*400)]/255*(h-90);ctx.fillRect(21+i*bw,h-33-level,bw-2,level); }
+  });
 }
 /** Peak level of the master output on the transport meter; pass 0 to clear it. */
 function drawMeter(level) {
-  if(level===undefined) { engine.analyser.getFloatTimeDomainData(levels);level=0;for(const sample of levels)level=Math.max(level,Math.abs(sample)); }
-  meterFill.style.transform=`scaleX(${clamp(level,0,1)})`;
+  if(level===undefined) { engine.analyser.getFloatTimeDomainData(levels);level=0;for(let i=0;i<levels.length;i++)level=Math.max(level,Math.abs(levels[i])); }
+  const {lime}=colors();level=Math.round(Math.min(1,level)*200)/200;
+  meter.draw([lime,level],(ctx,w,h)=>{ctx.fillStyle=lime;ctx.fillRect(0,0,w*level,h);});
 }
 let wakeLock=null, wakeRequest=null;
 /** Hold a screen wake lock exactly while sound plays in a visible page and the preference allows it. */
@@ -494,40 +537,43 @@ async function syncWakeLock() {
   // The state may have changed while the request was pending.
   if(!wanted())syncWakeLock();
 }
-/** Start or stop the animation loop to match the current audio state. Call after every play-state change. */
-function scheduleVisuals() {
-  cancelAnimationFrame(raf);raf=0;syncWakeLock();
-  if(!animating()) { drawMeter(0);return; }
-  const frame=()=>{
-    if(!animating()) { scheduleVisuals();drawScore();return; }
-    drawScore();drawMeter();
-    if(!$('#remixView').hidden)decks.forEach((d,i)=>{if(d.playing)drawWave(i);});
-    raf=requestAnimationFrame(frame);
-  };
-  raf=requestAnimationFrame(frame);
+function frame(now) {
+  if(!animating()) { scheduleVisuals();drawScore();return; }
+  updateStep();drawSpectrum(now);drawMeter();
+  if(!$('#remixView').hidden)decks.forEach((d,i)=>{if(d.playing)drawWave(i);});
+  // 30 frames a second are plenty here; the page sleeps in between.
+  visualTimer=setTimeout(()=>{raf=requestAnimationFrame(frame);},25);
 }
-document.addEventListener('visibilitychange',scheduleVisuals);reduced.addEventListener?.('change',()=>{scheduleVisuals();drawScore();});
+/** Follow the audio: in frames while the score moves, just the step marks without motion, nothing at rest. Call after every play-state change. */
+function scheduleVisuals() {
+  cancelAnimationFrame(raf);clearTimeout(visualTimer);syncWakeLock();updateStep();
+  if(animating()) { raf=requestAnimationFrame(frame);return; }
+  drawSpectrum();drawMeter(0);
+  if(engine.playing&&!document.hidden)visualTimer=setInterval(updateStep,70);
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)saveUnsaved();scheduleVisuals();});reduced.addEventListener?.('change',()=>{scheduleVisuals();drawScore();});
 matchMedia('(prefers-color-scheme: light)').addEventListener?.('change',()=>{palette=null;drawScore();decks.forEach((d,i)=>drawWave(i));});
-window.addEventListener('resize',()=>{drawScore();decks.forEach((d,i)=>drawWave(i));});
 const decibels=n=>`${n>0?'+':''}${n} dB`;
-// [key, title, default, min, max, step, readout]
-const DECK_CONTROLS=[['gain','Gain',.8,0,1,.01,n=>`${Math.round(n*100)}%`],['rate','Rate',1,.5,2,.01,n=>`${n.toFixed(2)}×`],['cutoff','Cutoff',20000,40,20000,10,n=>`${Math.round(n)} Hz`],['low','Low EQ',0,-24,12,.5,decibels],['mid','Mid EQ',0,-24,12,.5,decibels],['high','High EQ',0,-24,12,.5,decibels]];
+// [key, title, min, max, step, readout]
+const DECK_CONTROLS=[['gain','Gain',0,1,.01],['rate','Rate',.5,2,.01,n=>`${n.toFixed(2)}×`],['cutoff','Cutoff',40,20000,10,n=>`${Math.round(n)} Hz`],['low','Low EQ',-24,12,.5,decibels],['mid','Mid EQ',-24,12,.5,decibels],['high','High EQ',-24,12,.5,decibels]];
+const waves=[], playheads=[];
 function setDeckPlaying(index,playing) {
   decks[index].playing=playing;
   const button=$(`#deckPlay${index}`);button.textContent=playing?'Ⅱ Pause':'▶ Play';button.setAttribute('aria-pressed',String(playing));
   drawWave(index);scheduleVisuals();
 }
 function buildDeck(index) {
-  const deck=make('section','deck'),heading=make('div','deck-heading'),name=make('p','deck-name','No audio loaded'),wave=make('canvas','waveform');name.id=`deckName${index}`;wave.id=`wave${index}`;wave.setAttribute('aria-label',`Deck ${index?'B':'A'} waveform with loop region and playhead`);wave.title='Click to move the playhead within the loop';
-  const upload=make('label','file-button','Load local audio ↑'),file=make('input');file.type='file';file.accept='audio/*';file.setAttribute('aria-label',`Load deck ${index?'B':'A'}`);upload.append(file);heading.append(make('h3','',index?'B /':'A /'),upload);deck.append(heading,name,wave);
+  const deck=make('section','deck'),heading=make('div','deck-heading'),name=make('p','deck-name','No audio loaded'),wave=make('canvas','waveform'),playhead=make('canvas','playhead'),waveBox=make('div','wave-box');waveBox.append(wave,playhead);name.id=`deckName${index}`;wave.id=`wave${index}`;wave.setAttribute('aria-label',`Deck ${index?'B':'A'} waveform with loop region and playhead`);wave.title='Click to move the playhead within the loop';
+  const upload=make('label','file-button','Load local audio ↑'),file=make('input');file.type='file';file.accept='audio/*';file.setAttribute('aria-label',`Load deck ${index?'B':'A'}`);upload.append(file);heading.append(make('h3','',index?'B /':'A /'),upload);deck.append(heading,name,waveBox);
   const controls=make('div','inline'),play=make('button','','▶ Play'),stop=make('button','','■ Stop'),reverse=make('button','','Reverse');play.id=`deckPlay${index}`;play.setAttribute('aria-pressed','false');reverse.setAttribute('aria-pressed','false');controls.append(play,stop,reverse);deck.append(controls);
   const sliders=make('div','deck-controls');deck.dataset.deckIndex=index;reverse.id=`deckReverse${index}`;
-  DECK_CONTROLS.forEach(([key,title,v,min,max,step,format])=>{const c=rangeControl(title,v,min,max,step,value=>{decks[index][key]=value;if(decks[index].loaded)engine.deck(index,{[key]:value});compositionChanged();},format);c.dataset.deckControl=key;sliders.append(c);});deck.append(sliders);
+  decks[index].controls=DECK_CONTROLS.map(([key,title,min,max,step,format])=>{const c=rangeControl(title,()=>engine.decks[index][key],min,max,step,value=>{decks[index][key]=value;if(decks[index].loaded)engine.deck(index,{[key]:value});compositionChanged();},format);c.dataset.deckControl=key;return c;});sliders.append(...decks[index].controls);deck.append(sliders);
   const loops=make('div','loop-inputs');['start','end'].forEach(key=>{const label=make('label','',key==='start'?'LOOP IN / seconds':'LOOP OUT / seconds'),input=make('input');input.type='number';input.min=0;input.max=0;input.step=.01;input.value=0;input.id=`deck${index}${key}`;input.setAttribute('aria-label',`Deck ${index?'B':'A'} loop ${key}`);input.addEventListener('change',guarded(()=>{
     if(!decks[index].loaded)return;const a=Number($(`#deck${index}start`).value),b=Number($(`#deck${index}end`).value);
     if(!Number.isFinite(a)||!Number.isFinite(b)||a<0||b>decks[index].duration||b-a<.05)throw new Error('Loop out must be later than loop in, within the track duration.');
     engine.deck(index,{start:a/decks[index].duration,end:b/decks[index].duration});compositionChanged();drawWave(index);announce('Loop points updated.');
   }));label.append(input);loops.append(label);});deck.append(loops);$('#decks').append(deck);
+  const redraw=()=>drawWave(index);waves[index]=new Surface(wave,redraw);playheads[index]=new Surface(playhead,redraw,.01);
   const load=guarded(async selected=>{
     if(!selected)return;if(selected.size>40*1024*1024)throw new Error('Choose a track smaller than 40 MB.');
     tracksUI?.invalidate();
@@ -538,11 +584,11 @@ function buildDeck(index) {
     const restoreName=()=>{if(name.textContent===decodingName)name.textContent=previousName;};
     name.textContent=decodingName;file.disabled=true;
     try {
-      const id=await assetId(selected);
+      const bytes=await selected.arrayBuffer(), id=await assetId(selected,bytes);
       if(expected&&id!==expected)throw new Error('This is not the matching original audio file. Load another full track to replace the recipe.');
       const Offline=window.OfflineAudioContext||window.webkitOfflineAudioContext;
       if(!Offline)throw new Error('Offline audio decoding is unavailable.');
-      const buffer=await new Offline(1,1,44100).decodeAudioData(await selected.arrayBuffer());
+      const buffer=await new Offline(1,1,44100).decodeAudioData(bytes);
       if(buffer.duration>300||buffer.length*buffer.numberOfChannels>28000000)throw new Error('Audio limit: 5 minutes / 28 million decoded samples.');
       if(!current()){restoreName();return;}
       const controls=expected?{assetId:id,...Object.fromEntries(['gain','rate','cutoff','low','mid','high','start','end','reverse'].map(k=>[k,engine.decks[index][k]]))}:null;
@@ -559,12 +605,16 @@ function buildDeck(index) {
   stop.addEventListener('click',guarded(()=>{if(decks[index].loaded){engine.deck(index,{playing:false});engine.rewindDeck(index);}setDeckPlaying(index,false);}));
   reverse.addEventListener('click',guarded(()=>{if(!decks[index].loaded)throw new Error('Load audio before reversing it.');const reversed=reverse.getAttribute('aria-pressed')!=='true';engine.deck(index,{reverse:reversed});compositionChanged();reverse.setAttribute('aria-pressed',String(reversed));}));
 }
+/** Loop region and peaks; the playhead lies on a canvas above them. */
 function drawWave(index) {
-  const data=canvasContext($(`#wave${index}`));if(!data)return;const {ctx,w,h}=data,{accent,lime,ink}=colors();ctx.clearRect(0,0,w,h);ctx.strokeStyle=accent;ctx.lineWidth=1.5;
-  const peaks=decks[index].peaks||[];if(!peaks.length){ctx.globalAlpha=.3;ctx.beginPath();ctx.moveTo(10,h/2);ctx.lineTo(w-10,h/2);ctx.stroke();ctx.globalAlpha=1;return;}
-  const {start,end}=engine.decks[index];ctx.fillStyle=lime;ctx.globalAlpha=.12;ctx.fillRect(start*w,0,(end-start)*w,h);ctx.globalAlpha=1;
-  ctx.beginPath();for(let i=0;i<peaks.length;i++){const entry=peaks[i],peak=Array.isArray(entry)?Math.max(...entry.map(Math.abs)):Math.abs(Number(entry)||0);const x=i/peaks.length*w,a=clamp(peak,0,1)*(h*.43);ctx.moveTo(x,h/2-a);ctx.lineTo(x,h/2+a);}ctx.stroke();
-  const progress=engine.deckProgress(index);if(progress!==null){ctx.fillStyle=ink;ctx.fillRect(clamp(progress*w-1,0,w-2),0,2,h);}
+  const palette=colors(),{accent,lime,ink}=palette,{peaks}=decks[index],{start,end}=engine.decks[index],progress=engine.deckProgress(index);
+  waves[index].draw([palette,peaks,start,end],(ctx,w,h)=>{
+    ctx.strokeStyle=accent;ctx.lineWidth=1.5;ctx.beginPath();
+    if(!peaks.length) { ctx.globalAlpha=.3;ctx.moveTo(10,h/2);ctx.lineTo(w-10,h/2);ctx.stroke();ctx.globalAlpha=1;return; }
+    ctx.fillStyle=lime;ctx.globalAlpha=.12;ctx.fillRect(start*w,0,(end-start)*w,h);ctx.globalAlpha=1;
+    peaks.forEach((peak,i)=>{const x=i/peaks.length*w,a=Math.min(1,peak)*h*.43;ctx.moveTo(x,h/2-a);ctx.lineTo(x,h/2+a);});ctx.stroke();
+  });
+  playheads[index].draw([ink,progress],(ctx,w,h)=>{if(progress!==null) { ctx.fillStyle=ink;ctx.fillRect(clamp(progress*w-1,0,w-2),0,2,h); }});
 }
 buildDeck(0);buildDeck(1);
 $('#crossfader').addEventListener('input',guarded(e=>{engine.crossfade(Number(e.target.value));compositionChanged();}));
@@ -638,7 +688,7 @@ function installDeck(i,buffer,file,metadata,manifest) {
   const d=decks[i];Object.assign(d,controls,{file:file||null,expectedAssetId:!buffer?metadata?.assetId||null:null,manifest,loaded:!!buffer,playing:false,duration:buffer?.duration||0,peaks:buffer?deckPeaks(buffer):[]});
   $(`#deckName${i}`).textContent=buffer?`${manifest?.name||file?.name||'Local audio'} · ${buffer.duration.toFixed(1)}s`:metadata?'Missing audio · reattach the matching original file':'No audio loaded';
   $(`#deckReverse${i}`).setAttribute('aria-pressed',String(controls.reverse));
-  for(const [key,,,,,,format] of DECK_CONTROLS){const label=$(`[data-deck-index="${i}"] [data-deck-control="${key}"]`);label.querySelector('input').value=controls[key];label.querySelector('output').textContent=format(controls[key]);}
+  for(const control of d.controls)control.refresh();
   // Whole centiseconds read cleanly; never round past the end of the audio.
   for(const key of ['start','end']){const input=$(`#deck${i}${key}`);input.max=d.duration;input.value=Math.min(d.duration,Math.round(controls[key]*d.duration*100)/100);}
   setDeckPlaying(i,false);compositionChanged();
@@ -677,7 +727,7 @@ tracksUI=setupTracks({
 });
 window.boombox.tracks=tracksUI;
 console.info('[boombox-init] rendering controls');
-renderSettings();if(!pendingTrackLink)persist();saveLook();syncPlay();decks.forEach((d,i)=>drawWave(i));
+renderSettings();if(!pendingTrackLink)save();saveLook();syncPlay();
 console.info('[boombox-init] controls rendered');
 const chromium=/Chrom(?:e|ium)\/(\d+)/.exec(navigator.userAgent);
 if(chromium&&Number(chromium[1])<90)announce('Please update Android System WebView / Chrome to Chromium 90 or newer. This instrument requires a modern browser.');

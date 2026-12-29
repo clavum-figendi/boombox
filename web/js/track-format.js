@@ -1,5 +1,7 @@
 import { STYLES, SCALES, INSTRUMENTS, defaultSettings, applyStyle } from './engine.js';
-import { gzipSync, Inflate } from '../vendor/fflate.js';
+
+// Only share links need compression, so they load it.
+const compression = () => import('../vendor/fflate.js');
 
 export const MAX_LINK_CHARS = 32000;
 export const MAX_LINK_RAW = 512 * 1024;
@@ -66,10 +68,16 @@ export function normalizeTrack(input) {
   });
   return {format:'boombox-track',version:1,title:text(input.title,100),settings:normalizeSettings(input.settings),code:text(input.code,64000),parts:{groove:bool(input.parts.groove),code:bool(input.parts.code),decks:input.parts.decks.map(bool)},decks,crossfade:number(input.crossfade,-1,1),assets};
 }
-export async function assetId(blob) {
+const assetIds=new WeakMap();
+/** SHA-256 of the audio. A Blob never changes, so each is read and hashed once. Pass its `bytes` when they are at hand. */
+export async function assetId(blob,bytes) {
   if(!(blob instanceof Blob)||blob.size>40*1024*1024) fail('Invalid audio Blob');
-  const digest=await globalThis.crypto.subtle.digest('SHA-256',await blob.arrayBuffer());
-  return Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('');
+  let id=assetIds.get(blob);
+  if(!id) {
+    const digest=await globalThis.crypto.subtle.digest('SHA-256',bytes||await blob.arrayBuffer());
+    id=Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('');assetIds.set(blob,id);
+  }
+  return id;
 }
 export async function verifyAssets(track, assets, {allowMissing=false}={}) {
   if(!(assets instanceof Map)) fail('Assets must be a Map<string, Blob>');
@@ -106,14 +114,15 @@ async function unpack(blob, allowMissing) {
 export async function decodeBundle(blob) { return unpack(blob,false); }
 function b64(bytes) { let s=''; for(let i=0;i<bytes.length;i+=8192) s+=String.fromCharCode(...bytes.subarray(i,i+8192)); return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''); }
 function unb64(s) { if(!s||!/^[A-Za-z0-9_-]+$/.test(s)||s.length%4===1) fail('Invalid share base64'); const raw=atob(s.replace(/-/g,'+').replace(/_/g,'/')); const bytes=Uint8Array.from(raw,c=>c.charCodeAt(0)); if(b64(bytes)!==s) fail('Noncanonical share base64'); return bytes; }
-function crc32(bytes) { let c=0xffffffff; for(const b of bytes) { c^=b; for(let i=0;i<8;i++) c=(c>>>1)^((c&1)?0xedb88320:0); } return (c^0xffffffff)>>>0; }
+const CRC=Int32Array.from({length:256},(_,c)=>{for(let i=0;i<8;i++)c=(c>>>1)^((c&1)?0xedb88320:0);return c;});
+function crc32(bytes) { let c=-1; for(let i=0;i<bytes.length;i++) c=(c>>>8)^CRC[(c^bytes[i])&255]; return ~c>>>0; }
 export async function encodeLink(track,assets,{includeAudio=true,baseURL='https://clavum-figendi.github.io/boombox/'}={}) {
   track=normalizeTrack(track); if(!(assets instanceof Map)) fail('Assets must be a Map<string, Blob>');
   if(includeAudio && track.assets.reduce((s,a)=>s+a.size,0)>LIMITS.maxInlineAudioBytes) large();
   if(includeAudio && track.assets.some(a=>!assets.has(a.id))) { const e=new Error('Missing audio: export a no-audio link explicitly.'); e.code='TOO_LARGE'; throw e; }
   await verifyAssets(track,assets,{allowMissing:!includeAudio});
   const blob=await pack(track,includeAudio?assets:new Map(),!includeAudio); if(blob.size>MAX_LINK_RAW) large();
-  const bytes=new Uint8Array(await blob.arrayBuffer()), zipped=gzipSync(bytes,{mtime:0});
+  const {gzipSync}=await compression(), bytes=new Uint8Array(await blob.arrayBuffer()), zipped=gzipSync(bytes,{mtime:0});
   const base=new URL(baseURL); if(!['https:','http:'].includes(base.protocol)||base.search) fail('Share base URL must be HTTP(S), without a query');
   base.hash='bbx=1.'+b64(zipped); const url=base.href; if(url.length>MAX_LINK_CHARS) large();
   return {url,includesAudio:includeAudio,missing:includeAudio?[]:track.assets.map(a=>a.id),length:url.length};
@@ -132,7 +141,7 @@ export async function decodeLink(value) {
   // Gunzip resets its member state if DEFLATE ends on a non-final push (e.g. a
   // trailer split across 64-byte chunks), losing the end position we must check.
   const body=bytes.subarray(10,-8);
-  const stream=new Inflate((chunk,final)=>{ total+=chunk.length; if(total>MAX_LINK_RAW||total>size) fail('Share decompression limit exceeded'); chunks.push(chunk); if(final) finalSeen=true; });
+  const {Inflate}=await compression(), stream=new Inflate((chunk,final)=>{ total+=chunk.length; if(total>MAX_LINK_RAW||total>size) fail('Share decompression limit exceeded'); chunks.push(chunk); if(final) finalSeen=true; });
   for(let i=0;i<body.length;i+=64) stream.push(body.subarray(i,i+64),i+64>=body.length);
   if(!finalSeen||total!==size) fail('Truncated share payload');
   // fflate validates DEFLATE, but deliberately permits unused trailing bytes.

@@ -203,6 +203,52 @@ class WorkflowUI(UIHarness):
         }''', list(tone(1)))
         expect(page.locator('#deckName1')).to_contain_text('dropped.wav · 1.0s')
 
+    def test_page_rests_between_changes_and_saves_an_edit_when_left(self):
+        page = self.page
+        page.evaluate("localStorage.setItem('boombox.freshVisits.v1','false')")
+        work = page.evaluate('''async()=>{
+          const clear=CanvasRenderingContext2D.prototype.clearRect,frame=window.requestAnimationFrame;let work=0;
+          CanvasRenderingContext2D.prototype.clearRect=function(...box){work++;return clear.apply(this,box);};
+          window.requestAnimationFrame=callback=>{work++;return frame(callback);};
+          const slide=value=>{const input=document.querySelector('#density');input.value=value;input.dispatchEvent(new Event('input',{bubbles:true}));};
+          slide('0.5');await new Promise(r=>setTimeout(r,500));const resting=work;
+          document.querySelector('.step').click();await new Promise(r=>setTimeout(r,50));const painted=work-resting;
+          slide('0.11');return {resting,painted};
+        }''')
+        self.assertEqual(work, {'resting': 0, 'painted': 1}, 'only a changed pattern repaints the score')
+        page.reload()
+        page.wait_for_function("document.documentElement.dataset.ready === 'true'")
+        self.assertEqual(self.state()['density'], .11)
+
+    def test_controls_follow_undo_in_place(self):
+        page = self.page
+        self.assertEqual(page.locator('#mixer .channel').count(), 0, 'the mixer is built when it first opens')
+        page.locator('[data-open="mixerSheet"]').click()
+        gain = page.get_by_label('kick gain', exact=True)
+        before = self.state()['channels']['kick']
+        self.slider(gain, .25)
+        page.get_by_label('kick instrument', exact=True).select_option('kick_industrial')
+        page.get_by_role('button', name='solo kick', exact=True).click()
+        page.keyboard.press('Escape')
+        for _ in range(3):
+            page.locator('#undo').click()
+        self.assertEqual(self.state()['channels']['kick'], before)
+        page.locator('[data-open="mixerSheet"]').click()
+        self.assertAlmostEqual(float(gain.input_value()), before['gain'], delta=.006)
+        expect(page.get_by_label('kick instrument', exact=True)).to_have_value(before['instrument'])
+        expect(page.get_by_role('button', name='solo kick', exact=True)).to_have_attribute('aria-pressed', 'false')
+        page.keyboard.press('Escape')
+        # Strips lent to the tour come back to their place.
+        page.locator('#melodyQuick').click()
+        expect(page.locator('#tourControls [data-channel="lead"]')).to_be_visible()
+        page.locator('#tourSkip').click()
+        expect(page.locator('#mixer .channel')).to_have_count(6)
+        self.assertEqual(page.locator('#mixer .channel').evaluate_all('els=>els.map(e=>e.dataset.channel)'), ['kick', 'snare', 'hat', 'bass', 'lead', 'pad'])
+        # A step keeps the keyboard focus while the pattern around it changes.
+        self.step('snare', 3).focus()
+        page.keyboard.press('Control+z')
+        expect(self.step('snare', 3)).to_be_focused()
+
     def test_code_run_shortcut_chords_and_error_line_selection(self):
         page = self.page
         self.workspace('code')
@@ -221,7 +267,8 @@ class WorkflowUI(UIHarness):
     def test_meter_follows_audio_and_twelve_genres_fit_small_screens(self):
         page = self.page
         self.assertEqual(page.locator('[data-genre]').count(), 12)
-        scale = "Number(document.querySelector('#meterFill').style.transform.replace(/[^0-9.]/g,''))"
+        # Lit share of the meter's middle pixel row.
+        scale = "(()=>{const canvas=document.querySelector('#meter'),row=canvas.getContext('2d').getImageData(0,canvas.height>>1,canvas.width,1).data;return row.filter((v,i)=>i%4===3&&v>0).length/canvas.width;})()"
         page.locator('#play').click()
         for _ in range(100):
             if page.evaluate(scale) > .01:

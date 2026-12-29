@@ -1,15 +1,15 @@
 const PREFIX = `boombox-${encodeURIComponent(new URL(self.registration.scope).pathname)}-`;
-const CACHE = PREFIX + '1.4.1';
-const FILES = ['./', './index.html', './styles.css', './js/boot.js', './js/app.js', './js/engine.js', './js/code.js', './js/variation.js', './js/track-format.js', './js/track-store.js', './js/tracks-ui.js', './js/history.js', './js/pattern-tools.js', './vendor/fflate.js', './vendor/fflate-LICENSE.txt', './icon.svg', './manifest.webmanifest', './LICENSE.txt'];
+const CACHE = PREFIX + '1.4.2';
+const FILES = ['./', './index.html', './styles.css', './js/early.js', './js/boot.js', './js/app.js', './js/engine.js', './js/code.js', './js/variation.js', './js/track-format.js', './js/track-store.js', './js/tracks-ui.js', './js/history.js', './js/canvas.js', './js/pattern-tools.js', './vendor/fflate.js', './vendor/fflate-LICENSE.txt', './icon.svg', './manifest.webmanifest', './LICENSE.txt'];
 const urls = FILES.map(p => new URL(p, self.registration.scope).href);
 async function check() {
-  const c = await caches.open(CACHE), missing = [];
-  for (const u of urls) { const r = await c.match(u, {ignoreVary:true}); if (!r || !r.ok) missing.push(u); }
+  // addAll() keeps only complete, successful responses, so the keys tell whether everything is here.
+  const c = await caches.open(CACHE), held = new Set((await c.keys()).map(r => r.url)), missing = urls.filter(u => !held.has(u));
   return {ready:missing.length === 0, missing, total:urls.length, version:CACHE};
 }
 async function save() {
   const c = await caches.open(CACHE), report = await check();
-  if (report.missing.length) await c.addAll(report.missing.map(u => new Request(u, {cache:'reload'})));
+  if (report.missing.length) await c.addAll(report.missing.map(u => new Request(u, {cache:'no-cache'})));
   return check();
 }
 self.addEventListener('install', e => e.waitUntil((async () => { if (!(await save()).ready) throw Error('Incomplete cache'); await self.skipWaiting(); })()));

@@ -8,7 +8,7 @@ export function setupTracks(host) {
   const status=message=>{$('#tracksStatus').textContent=message;};
   const parts=()=>({groove:$('#trackGroove').checked,code:$('#trackCode').checked,decks:[$('#trackDeckA').checked,$('#trackDeckB').checked]});
   const setParts=p=>{let changed=false;for(const [id,v] of [['trackGroove',p.groove],['trackCode',p.code],['trackDeckA',p.decks[0]],['trackDeckB',p.decks[1]]]){const input=$('#'+id);changed ||= input.checked!==v;input.checked=v;}if(changed)invalidate();};
-  function invalidate(){epoch++;prepared=null;$('#preparedLink').value='';$('#copyTrackLink').disabled=true;$('#shareTrackLink').disabled=true;return epoch;}
+  function invalidate(){epoch++;if(prepared!==null){prepared=null;$('#preparedLink').value='';$('#copyTrackLink').disabled=true;$('#shareTrackLink').disabled=true;}return epoch;}
   function lock(value){busy=value;$('#tracksSheet').setAttribute('aria-busy',String(value));$('#tracksSheet').querySelectorAll('[data-track-work],#trackTitle,.track-parts input,#trackIncludeAudio,#importTrack,#pasteTrackLink').forEach(b=>b.disabled=value);}
   async function work(fn){if(busy)return;lock(true);const token=++epoch;try{await fn(token);}catch(e){status(e.message||String(e));}finally{lock(false);}}
   async function capture(){

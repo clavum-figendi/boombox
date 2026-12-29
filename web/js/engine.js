@@ -178,6 +178,8 @@ export function patternEvents(settings,bar=0,only=null){
 function connectGraph(context,settings,destination){
  const input=context.createGain(), filter=context.createBiquadFilter(), drive=context.createWaveShaper(), master=context.createGain(), limiter=context.createDynamicsCompressor(), analyser=context.createAnalyser();
  filter.type='lowpass';drive.oversample='2x';analyser.fftSize=1024;
+ // Smoothing applies per reading, and the spectrum is read 30 times a second.
+ analyser.smoothingTimeConstant=.64;
  input.connect(filter);filter.connect(drive);drive.connect(master);
  const delay=context.createDelay(2),feedback=context.createGain(),delayMix=context.createGain();
  drive.connect(delay);delay.connect(feedback);feedback.connect(delay);delay.connect(delayMix);delayMix.connect(master);

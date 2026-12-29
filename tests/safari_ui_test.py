@@ -123,6 +123,8 @@ class SafariUI(unittest.TestCase):
         page.evaluate('boombox.engine.context.suspend()')
         expect(page.locator('#play')).to_have_attribute('aria-label', 'Play groovebox')
         page.locator('#play').click()
+        # The analyser still holds the last sound, so wait for the transport itself.
+        expect(page.locator('#play')).to_have_attribute('aria-label', 'Pause groovebox')
         self.signal()
         self.assertTrue(page.evaluate("boombox.engine.playing && boombox.engine.context.state==='running'"))
         page.locator('#stop').click()
