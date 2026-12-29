@@ -1,5 +1,5 @@
 const PREFIX = `boombox-${encodeURIComponent(new URL(self.registration.scope).pathname)}-`;
-const CACHE = PREFIX + '1.4.0';
+const CACHE = PREFIX + '1.4.1';
 const FILES = ['./', './index.html', './styles.css', './js/boot.js', './js/app.js', './js/engine.js', './js/code.js', './js/variation.js', './js/track-format.js', './js/track-store.js', './js/tracks-ui.js', './js/history.js', './js/pattern-tools.js', './vendor/fflate.js', './vendor/fflate-LICENSE.txt', './icon.svg', './manifest.webmanifest', './LICENSE.txt'];
 const urls = FILES.map(p => new URL(p, self.registration.scope).href);
 async function check() {

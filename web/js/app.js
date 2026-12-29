@@ -634,7 +634,7 @@ function deckPeaks(buffer) {
 }
 function installDeck(i,buffer,file,metadata,manifest) {
   const controls=metadata||{gain:.8,rate:1,cutoff:20000,low:0,mid:0,high:0,start:0,end:1,reverse:false};
-  engine.deck(i,{playing:false});Object.assign(engine.decks[i],{buffer:buffer||null,reversed:null,offset:null,...controls,playing:false});
+  engine.deck(i,{playing:false});Object.assign(engine.decks[i],{buffer:buffer||null,reversed:false,offset:null,...controls,playing:false});
   const d=decks[i];Object.assign(d,controls,{file:file||null,expectedAssetId:!buffer?metadata?.assetId||null:null,manifest,loaded:!!buffer,playing:false,duration:buffer?.duration||0,peaks:buffer?deckPeaks(buffer):[]});
   $(`#deckName${i}`).textContent=buffer?`${manifest?.name||file?.name||'Local audio'} · ${buffer.duration.toFixed(1)}s`:metadata?'Missing audio · reattach the matching original file':'No audio loaded';
   $(`#deckReverse${i}`).setAttribute('aria-pressed',String(controls.reverse));

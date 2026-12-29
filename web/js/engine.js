@@ -159,112 +159,164 @@ export function randomizePreset(settings,key,seed){
  varyPatterns(settings,key,pick,random);
  return settings;
 }
-export function patternEvents(settings,bar=0){
+/** The events of a bar, or of one `only` step. The random stream always runs through the whole grid, so both agree. */
+export function patternEvents(settings,bar=0,only=null){
  const random=rng((settings.seed>>>0)^Math.imul(bar+1,2654435761)), events=[];
  const scale=(Object.prototype.hasOwnProperty.call(SCALES,settings.scale)?SCALES[settings.scale]:SCALES.minor).intervals;
- const degree=[0,5,3,4][Math.floor(bar/2)%4];
- for(const instrument of CHANNELS) for(let step=0;step<16;step++){
-  const chance=random();if(!settings.patterns[instrument]?.[step])continue;
-  if(['lead','pad'].includes(instrument)&&chance>clamp(settings.density,0,1))continue;
-  const index=(degree+(instrument==='lead'?Math.floor(random()*scale.length):step%3===0?0:2))%scale.length;
-  const note=(instrument==='bass'?36:instrument==='pad'?48:60)+Number(settings.root||0)+scale[index];
-  events.push({instrument,voice:instrumentFor(instrument,settings.channels[instrument].instrument),step,beat:step/4+(step%2?clamp(settings.swing,0,.45)/4:0),note,amp:instrument==='hat'?.4+chance*.25:.65+chance*.2,duration:settings.channels[instrument].decay,wave:settings.channels[instrument].wave});
+ const degree=[0,5,3,4][Math.floor(bar/2)%4], density=clamp(settings.density,0,1), swing=clamp(settings.swing,0,.45)/4, root=Number(settings.root||0);
+ for(const instrument of CHANNELS){
+  const pattern=settings.patterns[instrument], channel=settings.channels[instrument], melodic=instrument==='lead'||instrument==='pad', octave=instrument==='bass'?36:instrument==='pad'?48:60;
+  for(let step=0;step<16;step++){
+   const chance=random();if(!pattern?.[step]||melodic&&chance>density)continue;
+   const index=(degree+(instrument==='lead'?Math.floor(random()*scale.length):step%3===0?0:2))%scale.length;
+   if(only===null||step===only)events.push({instrument,voice:instrumentFor(instrument,channel.instrument),step,beat:step/4+(step%2?swing:0),note:octave+root+scale[index],amp:instrument==='hat'?.4+chance*.25:.65+chance*.2,duration:channel.decay,wave:channel.wave});
+  }
  }
  return events.sort((a,b)=>a.beat-b.beat);
 }
 
 function connectGraph(context,settings,destination){
  const input=context.createGain(), filter=context.createBiquadFilter(), drive=context.createWaveShaper(), master=context.createGain(), limiter=context.createDynamicsCompressor(), analyser=context.createAnalyser();
- filter.type='lowpass';analyser.fftSize=1024;
+ filter.type='lowpass';drive.oversample='2x';analyser.fftSize=1024;
  input.connect(filter);filter.connect(drive);drive.connect(master);
  const delay=context.createDelay(2),feedback=context.createGain(),delayMix=context.createGain();
  drive.connect(delay);delay.connect(feedback);feedback.connect(delay);delay.connect(delayMix);delayMix.connect(master);
  const reverb=context.createConvolver(),reverbMix=context.createGain(),random=rng(991);
  const impulse=context.createBuffer(2,Math.floor(context.sampleRate*1.8),context.sampleRate);
- for(let ch=0;ch<2;ch++){const data=impulse.getChannelData(ch);for(let i=0;i<data.length;i++)data[i]=(random()*2-1)*Math.pow(1-i/data.length,3);}
+ for(let ch=0;ch<2;ch++){const data=impulse.getChannelData(ch);for(let i=0;i<data.length;i++){const fade=1-i/data.length;data[i]=(random()*2-1)*fade*fade*fade;}}
  reverb.buffer=impulse;drive.connect(reverb);reverb.connect(reverbMix);reverbMix.connect(master);
  limiter.threshold.value=-7;limiter.knee.value=4;limiter.ratio.value=16;limiter.attack.value=.003;limiter.release.value=.15;
  master.connect(limiter);limiter.connect(analyser);analyser.connect(destination);
  const channels=Object.fromEntries(CHANNELS.map(name=>{const gain=context.createGain();gain.connect(input);return [name,gain];}));
- const graph={input,filter,drive,master,limiter,analyser,delay,feedback,delayMix,reverb,reverbMix,channels};
+ const graph={input,filter,drive,master,limiter,analyser,delay,feedback,delayMix,reverb,reverbMix,channels,targets:new Map()};
  updateGraph(context,graph,settings,true);return graph;
 }
 function updateGraph(context,g,s,initial=false){
- const set=(param,value)=>initial?param.setValueAtTime(value,context.currentTime):param.setTargetAtTime(value,context.currentTime,.015);
+ const set=(param,value)=>{
+  if(g.targets.get(param)===value)return;
+  g.targets.set(param,value);
+  if(initial)param.setValueAtTime(value,context.currentTime);else param.setTargetAtTime(value,context.currentTime,.015);
+ };
  set(g.filter.frequency,clamp(s.cutoff,40,context.sampleRate*.45));set(g.filter.Q,clamp(s.resonance,.1,18));set(g.master.gain,clamp(s.master,0,1)*.9);
  const amount=clamp(s.drive,0,1)*40;
  // Replacing a live shaper curve can click; rebuild it only when Drive itself moved.
  if(g.driveAmount!==amount){
-  const curve=new Float32Array(1024);
-  for(let i=0;i<curve.length;i++){const x=i*2/(curve.length-1)-1;curve[i]=Math.tanh(x*(1+amount))/Math.tanh(1+amount);}
-  g.drive.curve=curve;g.drive.oversample='2x';g.driveAmount=amount;
+  const curve=new Float32Array(1024),peak=Math.tanh(1+amount);
+  for(let i=0;i<curve.length;i++)curve[i]=Math.tanh((i*2/(curve.length-1)-1)*(1+amount))/peak;
+  g.drive.curve=curve;g.driveAmount=amount;
  }
  set(g.delay.delayTime,60/clamp(s.bpm,30,300)*.75);set(g.feedback.gain,.35);set(g.delayMix.gain,clamp(s.delay,0,.8));set(g.reverbMix.gain,clamp(s.reverb,0,1));
  const solo=CHANNELS.some(name=>s.channels[name].solo);
  for(const name of CHANNELS){const c=s.channels[name];set(g.channels[name].gain,c.mute||solo&&!c.solo?0:clamp(c.gain,0,1));}
 }
-function patchVoice(context,event,id,start,end,filter,sources,nodes){
- const duration=end-start,freq=440*Math.pow(2,(clamp(event.note??48,0,127)-69)/12),wave=['sine','triangle','square','sawtooth'].includes(event.wave)?event.wave:'sawtooth';
- const gain=(value,target=filter)=>{const node=context.createGain();node.gain.value=value;node.connect(target);nodes.push(node);return node;};
- const osc=(hz,type='sine',level=1,detune=0,target=filter)=>{const node=context.createOscillator();node.type=type;node.frequency.setValueAtTime(hz,start);node.detune.value=detune;node.connect(gain(level,target));sources.push(node);return node;};
- const noise=(level,hz,type='highpass',decay=duration)=>{
-  const buffer=context.createBuffer(1,Math.ceil((duration+.04)*context.sampleRate),context.sampleRate),data=buffer.getChannelData(0),random=rng(731+Math.round(start*1000));
-  for(let i=0;i<data.length;i++)data[i]=(random()*2-1)*Math.exp(-i/context.sampleRate*5/decay);
-  const node=context.createBufferSource(),eq=context.createBiquadFilter();node.buffer=buffer;eq.type=type;eq.frequency.value=hz;node.connect(eq);eq.connect(gain(level));nodes.push(eq);sources.push(node);return node;
- };
- const sweep=(from,to,q=1)=>{filter.Q.value=q;filter.frequency.setValueAtTime(Math.min(from,context.sampleRate*.45),start);filter.frequency.exponentialRampToValueAtTime(to,end);};
- const fm=(ratio,index,level=1,detune=0)=>{const carrier=osc(freq,'sine',level,detune),mod=context.createOscillator(),depth=gain(freq*index,carrier.frequency);mod.frequency.value=freq*ratio;depth.gain.setValueAtTime(freq*index,start);depth.gain.exponentialRampToValueAtTime(freq*.015,end);mod.connect(depth);sources.push(mod);};
- const patches={
-  sub:()=>{filter.frequency.value=750;osc(freq,wave,.8);osc(freq/2,'sine',.2);},
-  reese:()=>{sweep(2800,350);osc(freq,wave,.36,-16);osc(freq,wave,.36,16);osc(freq/2,'sine',.22);},
-  acid:()=>{sweep(6500,160,9);osc(freq,wave,.52);},
-  fm_bell:()=>{filter.frequency.value=14000;fm(2.71,3.5,.8);},
-  pluck:()=>{sweep(9500,180,1.8);osc(freq,wave,.75);osc(freq*2,'triangle',.12);},
-  supersaw:()=>{filter.frequency.value=8500;for(const detune of [-31,-19,-8,0,8,19,31])osc(freq,wave,.13,detune);},
-  organ:()=>{filter.frequency.value=11000;for(const [ratio,level] of [[1,.5],[2,.24],[3,.15],[4,.07]])osc(freq*ratio,'sine',level);},
-  glass_pad:()=>{filter.frequency.value=7000;fm(3.99,1.7,.43,-7);fm(2.01,1.2,.43,7);},
-  kick_808:()=>{filter.frequency.value=4500;const body=osc(145,'sine',.94);body.frequency.exponentialRampToValueAtTime(38,start+Math.min(.16,duration));noise(.08,2400,'lowpass',.012);},
-  kick_909:()=>{filter.frequency.value=6500;const body=osc(185,'triangle',.85);body.frequency.exponentialRampToValueAtTime(51,start+Math.min(.075,duration));noise(.22,3800,'lowpass',.025);},
-  kick_industrial:()=>{filter.frequency.value=9000;const distortion=context.createWaveShaper(),curve=new Float32Array(512);for(let i=0;i<512;i++)curve[i]=Math.tanh((i/255.5-1)*8)*.6;distortion.curve=curve;distortion.connect(filter);nodes.push(distortion);const body=osc(220,'sawtooth',.8,0,distortion);body.frequency.exponentialRampToValueAtTime(43,start+Math.min(.13,duration));osc(67,'square',.2,0,distortion);noise(.25,2200,'bandpass',.055);},
-  snare:()=>{filter.frequency.value=10000;osc(185,'triangle',.35);osc(330,'sine',.18);noise(.75,1800,'highpass');},
-  clap:()=>{filter.type='bandpass';filter.frequency.value=1250;filter.Q.value=.7;const source=noise(.9,1250,'bandpass',Math.max(.1,duration)),bursts=gain(0);source.disconnect();source.connect(bursts);for(let i=0;i<3;i++){const t=start+Math.min(duration*.6,i*.018);bursts.gain.setValueAtTime(1,t);bursts.gain.exponentialRampToValueAtTime(.08,Math.min(end,t+.014));}bursts.gain.setValueAtTime(.5,start+Math.min(.06,duration*.7));bursts.gain.exponentialRampToValueAtTime(.0001,end);},
-  rim:()=>{filter.type='bandpass';filter.frequency.value=1700;filter.Q.value=2;osc(480,'triangle',.65);osc(1730,'sine',.35);},
-  hat_closed:()=>{filter.type='highpass';filter.frequency.value=7200;noise(.5,8500,'highpass',Math.min(.045,duration));for(const hz of [421,587,845,1133,1751,2399])osc(hz,'square',.035);},
-  hat_open:()=>{filter.type='highpass';filter.frequency.value=4800;noise(.7,6100,'highpass',duration*2);osc(3371,'square',.09);osc(4927,'square',.09);},
-  hat_metallic:()=>{filter.type='highpass';filter.frequency.value=6200;for(const hz of [521,733,1039,1423,2137,3181])osc(hz,'square',.17);}
- };
- patches[id]();
+const WAVES=['sine','triangle','square','sawtooth'];
+const INDUSTRIAL_CURVE=Float32Array.from({length:512},(_,i)=>Math.tanh((i/255.5-1)*8)*.6);
+const materials=new WeakMap();
+/** Raw material that every voice of an audio context shares: a noise loop and the organ's drawbars as one wave. */
+function materialsOf(context){
+ let own=materials.get(context);
+ if(!own){
+  const noise=context.createBuffer(1,2**17,context.sampleRate),data=noise.getChannelData(0),random=rng(731);
+  for(let i=0;i<data.length;i++)data[i]=random()*2-1;
+  own={noise,organ:context.createPeriodicWave(new Float32Array(5),Float32Array.of(0,.5,.24,.15,.07),{disableNormalization:true})};
+  materials.set(context,own);
+ }
+ return own;
 }
+/** One sounding note: an envelope behind a filter. Its patch tunes the filter and feeds it. */
+class Voice{
+ constructor(context,event,start,end,tag){
+  this.context=context;this.event=event;this.start=start;this.end=end;this.tag=tag;this.duration=end-start;
+  this.freq=440*2**((clamp(event.note??48,0,127)-69)/12);
+  this.amp=context.createGain();this.filter=context.createBiquadFilter();this.filter.connect(this.amp);
+  this.sources=[];this.nodes=[this.amp,this.filter];
+ }
+ wave(fallback='sawtooth'){return WAVES.includes(this.event.wave)?this.event.wave:fallback;}
+ tone(type,frequency,q){this.filter.type=type;this.filter.frequency.value=frequency;if(q)this.filter.Q.value=q;}
+ sweep(from,to,q=1){this.filter.Q.value=q;this.filter.frequency.setValueAtTime(Math.min(from,this.context.sampleRate*.45),this.start);this.filter.frequency.exponentialRampToValueAtTime(to,this.end);}
+ gain(value,target=this.filter){const node=this.context.createGain();node.gain.value=value;node.connect(target);this.nodes.push(node);return node;}
+ /** Oscillators at every frequency and detuning (in cents), mixed at one level. Returns the last one. */
+ osc(frequencies,type='sine',level=1,detunings=[0],target=this.filter){
+  const mix=level===1?target:this.gain(level,target);let node;
+  for(const hz of frequencies)for(const cents of detunings){
+   node=this.context.createOscillator();node.type=type;node.frequency.setValueAtTime(hz,this.start);if(cents)node.detune.value=cents;
+   node.connect(mix);this.sources.push(node);
+  }
+  return node;
+ }
+ /** An oscillator whose pitch falls to `to` Hz within `seconds`. */
+ drop(from,to,seconds,type,level,target){this.osc([from],type,level,undefined,target).frequency.exponentialRampToValueAtTime(to,this.start+seconds);}
+ fm(ratio,index,level,detune){
+  const carrier=this.osc([this.freq],'sine',level,[detune]),depth=this.gain(this.freq*index,carrier.frequency),modulator=this.context.createOscillator();
+  depth.gain.setValueAtTime(this.freq*index,this.start);depth.gain.exponentialRampToValueAtTime(this.freq*.015,this.end);
+  modulator.frequency.value=this.freq*ratio;modulator.connect(depth);this.sources.push(modulator);
+ }
+ noise(target=this.filter){const node=this.context.createBufferSource();node.buffer=materialsOf(this.context).noise;node.loop=true;node.connect(target);this.sources.push(node);}
+ /** Filtered noise that dies away by e^-5 in `decay` seconds. */
+ hiss(level,hz,type='highpass',decay=this.duration){
+  const eq=this.context.createBiquadFilter(),fade=this.gain(level);
+  eq.type=type;eq.frequency.value=hz;fade.gain.setTargetAtTime(0,this.start,decay/5);
+  eq.connect(fade);this.nodes.push(eq);this.noise(eq);
+ }
+ play(){
+  // Hits differ, yet the same start time always gets the same stretch of noise. Oscillators ignore the offset.
+  const {length,sampleRate}=materialsOf(this.context).noise,offset=Math.floor(rng(731+Math.round(this.start*1000))()*length)/sampleRate;
+  for(const source of this.sources){source.start(this.start,offset);source.stop(this.end+.01);}
+ }
+ disconnect(){for(const node of this.sources)node.disconnect();for(const node of this.nodes)node.disconnect();}
+}
+const PATCHES={
+ classic(v){
+  const lane=v.event.instrument,noisy=lane==='hat'||lane==='snare';
+  v.tone(noisy?'highpass':'lowpass',{hat:6500,snare:1300,bass:1800}[lane]??12000);
+  if(noisy)v.noise();
+  if(lane==='kick')v.drop(110,42,.12,v.wave('sine'));
+  else if(lane==='snare')v.drop(180,75,v.duration,v.wave('sine'));
+  else if(lane!=='hat')v.osc([v.freq],v.wave('sine'));
+ },
+ sub(v){v.tone('lowpass',750);v.osc([v.freq],v.wave(),.8);v.osc([v.freq/2],'sine',.2);},
+ reese(v){v.sweep(2800,350);v.osc([v.freq],v.wave(),.36,[-16,16]);v.osc([v.freq/2],'sine',.22);},
+ acid(v){v.sweep(6500,160,9);v.osc([v.freq],v.wave(),.52);},
+ fm_bell(v){v.tone('lowpass',14000);v.fm(2.71,3.5,.8,0);},
+ pluck(v){v.sweep(9500,180,1.8);v.osc([v.freq],v.wave(),.75);v.osc([v.freq*2],'triangle',.12);},
+ supersaw(v){v.tone('lowpass',8500);v.osc([v.freq],v.wave(),.13,[-31,-19,-8,0,8,19,31]);},
+ organ(v){v.tone('lowpass',11000);v.osc([v.freq]).setPeriodicWave(materialsOf(v.context).organ);},
+ glass_pad(v){v.tone('lowpass',7000);v.fm(3.99,1.7,.43,-7);v.fm(2.01,1.2,.43,7);},
+ kick_808(v){v.tone('lowpass',4500);v.drop(145,38,Math.min(.16,v.duration),'sine',.94);v.hiss(.08,2400,'lowpass',.012);},
+ kick_909(v){v.tone('lowpass',6500);v.drop(185,51,Math.min(.075,v.duration),'triangle',.85);v.hiss(.22,3800,'lowpass',.025);},
+ kick_industrial(v){
+  v.tone('lowpass',9000);const distortion=v.context.createWaveShaper();distortion.curve=INDUSTRIAL_CURVE;distortion.connect(v.filter);v.nodes.push(distortion);
+  v.drop(220,43,Math.min(.13,v.duration),'sawtooth',.8,distortion);v.osc([67],'square',.2,undefined,distortion);v.hiss(.25,2200,'bandpass',.055);
+ },
+ snare(v){v.tone('lowpass',10000);v.osc([185],'triangle',.35);v.osc([330],'sine',.18);v.hiss(.75,1800);},
+ clap(v){
+  v.tone('bandpass',1250,.7);
+  const {start,end,duration}=v,bursts=v.gain(0),fade=time=>Math.exp((start-time)*5/Math.max(.1,duration));
+  const burst=(time,level,until,rest)=>{bursts.gain.setValueAtTime(level*fade(time),time);bursts.gain.exponentialRampToValueAtTime(rest*fade(until),until);};
+  for(let i=0;i<3;i++){const time=start+Math.min(duration*.6,i*.018);burst(time,1,Math.min(end,time+.014),.08);}
+  burst(start+Math.min(.06,duration*.7),.5,end,.0001);
+  v.noise(bursts);
+ },
+ rim(v){v.tone('bandpass',1700,2);v.osc([480],'triangle',.65);v.osc([1730],'sine',.35);},
+ hat_closed(v){v.tone('highpass',7200);v.hiss(.5,8500,'highpass',Math.min(.045,v.duration));v.osc([421,587,845,1133,1751,2399],'square',.035);},
+ hat_open(v){v.tone('highpass',4800);v.hiss(.7,6100,'highpass',v.duration*2);v.osc([3371,4927],'square',.09);},
+ hat_metallic(v){v.tone('highpass',6200);v.osc([521,733,1039,1423,2137,3181],'square',.17);}
+};
 function voice(context,graph,event,time,active,tag='groove'){
  if(!CHANNELS.includes(event.instrument))throw new RangeError('Unknown instrument');
  const start=Math.max(context.currentTime,time), duration=clamp(event.duration??.2,.01,96), end=start+duration;
  // Count overlapping voices, not all future offline-render events.
- let overlapping=0;for(const entry of active)if(entry.end>start&&++overlapping>=128)return;
- const amp=context.createGain(),filter=context.createBiquadFilter(),id=instrumentFor(event.instrument,event.voice);
+ let overlapping=0;for(const other of active)if(other.end>start&&++overlapping>=128)return;
+ const id=instrumentFor(event.instrument,event.voice), v=new Voice(context,event,start,end,tag), {gain}=v.amp;
  const level=clamp(event.amp??.5,0,2)*.42,attack=clamp(event.attack??(id==='glass_pad'?Math.min(.18,duration*.3):.004),.001,duration),hold=Math.min(end,start+attack+clamp(event.sustain??0,0,duration));
- amp.gain.setValueAtTime(0,start);
- if(level>0){amp.gain.linearRampToValueAtTime(level,start+attack);amp.gain.setValueAtTime(level,hold);if(hold<end)amp.gain.exponentialRampToValueAtTime(.00001,end);amp.gain.setValueAtTime(0,end);}
- filter.type='lowpass';filter.frequency.value=event.instrument==='bass'?1800:12000;
- filter.connect(amp);amp.connect(graph.channels[event.instrument]);
- const sources=[],nodes=[amp,filter];
- if(id!=='classic')patchVoice(context,event,id,start,end,filter,sources,nodes);
- if(id==='classic'&&(event.instrument==='hat'||event.instrument==='snare')){
-  const buffer=context.createBuffer(1,Math.ceil((duration+.04)*context.sampleRate),context.sampleRate),data=buffer.getChannelData(0),random=rng(321+Math.round(start*1000));
-  for(let i=0;i<data.length;i++)data[i]=random()*2-1;
-  const noise=context.createBufferSource();noise.buffer=buffer;filter.type='highpass';filter.frequency.value=event.instrument==='hat'?6500:1300;noise.connect(filter);sources.push(noise);
- }
- if(id==='classic'&&event.instrument!=='hat'){
-  const osc=context.createOscillator();osc.type=['sine','triangle','square','sawtooth'].includes(event.wave)?event.wave:'sine';
-  const freq=440*Math.pow(2,(clamp(event.note??48,0,127)-69)/12);
-  osc.frequency.setValueAtTime(event.instrument==='kick'?110:event.instrument==='snare'?180:freq,start);
-  if(event.instrument==='kick'){osc.frequency.exponentialRampToValueAtTime(42,start+.12);}
-  if(event.instrument==='snare'){osc.frequency.exponentialRampToValueAtTime(75,end);}
-  osc.connect(filter);sources.push(osc);
- }
- const entry={sources,nodes,amp,filter,tag,end};active.add(entry);let remaining=sources.length;
- for(const source of sources){source.onended=()=>{source.disconnect();if(--remaining===0){for(const node of nodes)node.disconnect();active.delete(entry);}};source.start(start);source.stop(end+.01);}
+ gain.setValueAtTime(0,start);
+ if(level>0){gain.linearRampToValueAtTime(level,start+attack);gain.setValueAtTime(level,hold);if(hold<end)gain.exponentialRampToValueAtTime(.00001,end);gain.setValueAtTime(0,end);}
+ v.amp.connect(graph.channels[event.instrument]);
+ PATCHES[id](v);active.add(v);v.play();
+ // All sources stop together, so the first one to report it clears up for the rest.
+ v.sources[0].onended=()=>{v.disconnect();active.delete(v);};
 }
-function kill(active,tag){for(const entry of active)if(!tag||entry.tag===tag){for(const source of entry.sources){source.onended=null;try{source.stop();}catch{}source.disconnect();}for(const node of entry.nodes)node.disconnect();active.delete(entry);}}
+function kill(active,tag){for(const v of active)if(!tag||v.tag===tag){v.sources[0].onended=null;for(const source of v.sources)try{source.stop();}catch{}v.disconnect();active.delete(v);}}
 export class Engine {
  constructor(settings=defaultSettings()) {this.settings=settings;this.context=null;this.graph=null;this.active=new Set();this._playing=false;this._step=0;this.stepTimeline=[];this.nextStep=0;this.tickIndex=0;this.timer=null;this.codeTimer=null;this.code=null;this.decks=[{playing:false,gain:.8,rate:1,low:0,mid:0,high:0,cutoff:20000,start:0,end:1,reverse:false},{playing:false,gain:.8,rate:1,low:0,mid:0,high:0,cutoff:20000,start:0,end:1,reverse:false}];this.fade=0;}
  get playing(){return this._playing;}
@@ -283,7 +335,7 @@ export class Engine {
   this._step=this.step;const beat=60/clamp(this.settings.bpm,30,300),now=this.context.currentTime;
   // A throttled tab must rejoin the current phrase, not compress missed beats into a burst.
   if(now-this.nextStep>.12){const missed=Math.ceil((now-this.nextStep)/(beat/4));this.tickIndex+=missed;this.nextStep+=missed*beat/4;}
-  while(this.nextStep<now+.12){const step=this.tickIndex%16,bar=Math.floor(this.tickIndex/16);for(const event of patternEvents(this.settings,bar).filter(e=>e.step===step))voice(this.context,this.graph,event,this.nextStep+(event.beat-step/4)*beat,this.active);this.stepTimeline.push({step,index:this.tickIndex,time:this.nextStep});this.tickIndex++;this.nextStep+=beat/4;}
+  while(this.nextStep<now+.12){const step=this.tickIndex%16,bar=Math.floor(this.tickIndex/16);for(const event of patternEvents(this.settings,bar,step))voice(this.context,this.graph,event,this.nextStep+(event.beat-step/4)*beat,this.active);this.stepTimeline.push({step,index:this.tickIndex,time:this.nextStep});this.tickIndex++;this.nextStep+=beat/4;}
  }
  pause(){this._step=this.step;if(this.stepTimeline.length)this.tickIndex=this.stepTimeline[0].index;this.stepTimeline=[];this._playing=false;clearInterval(this.timer);this.timer=null;kill(this.active,'groove');}
  stop(){this.pause();this.tickIndex=0;this._step=0;this.stopCode();for(let i=0;i<2;i++){this.deck(i,{playing:false});this.decks[i].offset=null;}}
@@ -299,10 +351,17 @@ export class Engine {
   }
  }
  stopCode(){clearInterval(this.codeTimer);this.codeTimer=null;this.code=null;kill(this.active,'code');}
- async loadTrack(index,file){const d=this.decks[index];if(!d)throw new RangeError('Deck index must be 0 or 1');if(!file||file.size>40*1024*1024||file.size===0)throw new Error('Choose an audio file under 40 MB');await this.init();const decoded=await this.context.decodeAudioData(await file.arrayBuffer());if(decoded.duration>300||decoded.length*decoded.numberOfChannels>28000000)throw new Error('Track limit: 5 minutes / 28 million decoded samples');this.deck(index,{playing:false});d.buffer=decoded;d.reversed=null;d.offset=null;d.start=0;d.end=1;const data=decoded.getChannelData(0),peaks=Array.from({length:160},(_,i)=>{const start=Math.floor(i*data.length/160),end=Math.floor((i+1)*data.length/160);let peak=0;for(let j=start;j<end;j++)peak=Math.max(peak,Math.abs(data[j]));return peak;});return {name:file.name||'Local audio',duration:decoded.duration,peaks};}
+ async loadTrack(index,file){const d=this.decks[index];if(!d)throw new RangeError('Deck index must be 0 or 1');if(!file||file.size>40*1024*1024||file.size===0)throw new Error('Choose an audio file under 40 MB');await this.init();const decoded=await this.context.decodeAudioData(await file.arrayBuffer());if(decoded.duration>300||decoded.length*decoded.numberOfChannels>28000000)throw new Error('Track limit: 5 minutes / 28 million decoded samples');this.deck(index,{playing:false});d.buffer=decoded;d.reversed=false;d.offset=null;d.start=0;d.end=1;const data=decoded.getChannelData(0),peaks=Array.from({length:160},(_,i)=>{const start=Math.floor(i*data.length/160),end=Math.floor((i+1)*data.length/160);let peak=0;for(let j=start;j<end;j++)peak=Math.max(peak,Math.abs(data[j]));return peak;});return {name:file.name||'Local audio',duration:decoded.duration,peaks};}
  _deck(index){const d=this.decks[index];if(!d)throw new RangeError('Deck index must be 0 or 1');return d;}
  _releaseDeck(d){if(!d.source)return;d.source.onended=null;try{d.source.stop();}catch{}d.source.disconnect();d.source=null;for(const node of d.nodes||[])node.disconnect();d.nodes=[];}
- /** Seconds into the buffer being played (the reversed copy when reversing), wrapped into the loop. */
+ /** Turn the decoded audio around in place: a second copy could take another 100 MB. Only audio that both decks share is copied first. */
+ _flipDeck(d){
+  const {buffer}=d,{numberOfChannels,length,sampleRate}=buffer;
+  if(this.decks.some(other=>other!==d&&other.buffer===buffer))d.buffer=this.context.createBuffer(numberOfChannels,length,sampleRate);
+  for(let ch=0;ch<numberOfChannels;ch++){const data=d.buffer.getChannelData(ch);if(d.buffer!==buffer)data.set(buffer.getChannelData(ch));data.reverse();}
+  d.reversed=!d.reversed;
+ }
+ /** Seconds into the audio in playing order (backwards when reversing), wrapped into the loop. */
  _deckOffset(d){
   const duration=d.buffer.duration,from=(d.reverse?1-d.end:d.start)*duration,span=(d.reverse?1-d.start:d.end)*duration-from;
   const at=(d.offset??from)+(d.source?(this.context.currentTime-d.anchor)*d.rate:0);
@@ -320,8 +379,9 @@ export class Engine {
   Object.assign(d,options);if(at!==null)d.offset=flipped?d.buffer.duration-at:at;
   if(!this.context)return;d.anchor=this.context.currentTime;d.gain=clamp(d.gain,0,1);d.rate=clamp(d.rate,.25,2);d.start=clamp(d.start,0,.99);d.end=clamp(d.end,d.start+.01,1);
   if(!d.playing||restart)this._releaseDeck(d);
-  if(d.playing&&d.buffer&&!d.source){if(d.reverse&&!d.reversed){d.reversed=this.context.createBuffer(d.buffer.numberOfChannels,d.buffer.length,d.buffer.sampleRate);for(let ch=0;ch<d.buffer.numberOfChannels;ch++)d.reversed.getChannelData(ch).set(d.buffer.getChannelData(ch).slice().reverse());}
-   const source=this.context.createBufferSource();source.buffer=d.reverse?d.reversed:d.buffer;source.loop=true;
+  if(d.playing&&d.buffer&&!d.source){
+   if(!!d.reverse!==!!d.reversed)this._flipDeck(d);
+   const source=this.context.createBufferSource();source.buffer=d.buffer;source.loop=true;
    d.eq=['lowshelf','peaking','highshelf','lowpass'].map((type,i)=>{const node=this.context.createBiquadFilter();node.type=type;node.frequency.value=[200,1000,4000,18000][i];return node;});d.output=this.context.createGain();d.nodes=[...d.eq,d.output];source.connect(d.eq[0]);d.eq.forEach((node,i)=>node.connect(d.eq[i+1]||d.output));d.output.connect(this.graph.input);d.source=source;
    source.loopStart=(d.reverse?1-d.end:d.start)*d.buffer.duration;source.loopEnd=(d.reverse?1-d.start:d.end)*d.buffer.duration;
    // Pause keeps the playhead; a position outside the (possibly moved) loop restarts at its start.
@@ -330,9 +390,24 @@ export class Engine {
   if(d.source){d.source.playbackRate.setTargetAtTime(d.rate,this.context.currentTime,.02);for(let i=0;i<3;i++)d.eq[i].gain.setTargetAtTime(clamp(d[['low','mid','high'][i]],-24,12),this.context.currentTime,.02);d.eq[3].frequency.setTargetAtTime(clamp(d.cutoff,40,this.context.sampleRate*.45),this.context.currentTime,.02);this.crossfade(this.fade);}
  }
  crossfade(value){this.fade=clamp(value,-1,1);for(let i=0;i<2;i++){const d=this.decks[i];if(d.output)d.output.gain.setTargetAtTime(d.gain*(i?Math.sin((this.fade+1)*Math.PI/4):Math.cos((this.fade+1)*Math.PI/4)),this.context.currentTime,.02);}}
- async exportWav(seconds=8){seconds=clamp(seconds,1,60);const Offline=globalThis.OfflineAudioContext||globalThis.webkitOfflineAudioContext;if(!Offline)throw new Error('Offline rendering is unavailable');const context=new Offline(2,Math.ceil(seconds*44100),44100),graph=connectGraph(context,this.settings,context.destination),active=new Set(),beat=60/clamp(this.settings.bpm,30,300);for(let bar=0;bar*beat*4<seconds;bar++)for(const event of patternEvents(this.settings,bar)){const time=(bar*4+event.beat)*beat;if(time<seconds)voice(context,graph,event,time,active);}const rendered=await context.startRendering();return wavBlob(rendered);}
+ async exportWav(seconds=8){
+  seconds=clamp(seconds,1,60);const Offline=globalThis.OfflineAudioContext||globalThis.webkitOfflineAudioContext;if(!Offline)throw new Error('Offline rendering is unavailable');
+  const context=new Offline(2,Math.ceil(seconds*44100),44100),graph=connectGraph(context,this.settings,context.destination),active=new Set(),beat=60/clamp(this.settings.bpm,30,300),events=[];
+  for(let bar=0;bar*beat*4<seconds;bar++)for(const event of patternEvents(this.settings,bar)){const time=(bar*4+event.beat)*beat;if(time<seconds)events.push({event,time});}
+  // Waiting voices cost as much as sounding ones, so each joins shortly before its time where rendering can be suspended.
+  let next=0;const join=until=>{for(;next<events.length&&events[next].time<until;next++)voice(context,graph,events[next].event,events[next].time,active);};
+  if(context.suspend){join(.6);for(let at=.5;at<seconds-.01;at+=.5)context.suspend(at).then(()=>{join(at+.6);context.resume();});}
+  else join(seconds);
+  return wavBlob(await context.startRendering());
+ }
  async startRecording(){await this.init();if(this.recorder?.state==='recording')throw new Error('Already recording');if(!globalThis.MediaRecorder)throw new Error('Recording unavailable; use WAV export');if(!this.recordingDestination){this.recordingDestination=this.context.createMediaStreamDestination();this.graph.limiter.connect(this.recordingDestination);}this.chunks=[];this.recorder=new MediaRecorder(this.recordingDestination.stream);this.recorder.ondataavailable=e=>{if(e.data.size)this.chunks.push(e.data);};this.recorder.start(250);}
  stopRecording(){return new Promise((resolve,reject)=>{if(!this.recorder||this.recorder.state==='inactive'){reject(new Error('No recording in progress'));return;}this.recorder.onstop=()=>resolve(new Blob(this.chunks,{type:this.recorder.mimeType}));this.recorder.onerror=e=>reject(e.error||new Error('Recording failed'));this.recorder.stop();});}
- async dispose(){this.stop();if(this.recorder?.state==='recording')await this.stopRecording();if(this.recordingDestination){for(const track of this.recordingDestination.stream.getTracks())track.stop();this.recordingDestination.disconnect();this.recordingDestination=null;}if(this.context){await this.context.close();this.context=null;this.graph=null;}this.recorder=null;this.chunks=[];for(const d of this.decks){d.buffer=null;d.reversed=null;}}
+ async dispose(){this.stop();if(this.recorder?.state==='recording')await this.stopRecording();if(this.recordingDestination){for(const track of this.recordingDestination.stream.getTracks())track.stop();this.recordingDestination.disconnect();this.recordingDestination=null;}if(this.context){await this.context.close();this.context=null;this.graph=null;}this.recorder=null;this.chunks=[];for(const d of this.decks){d.buffer=null;d.reversed=false;}}
 }
-function wavBlob(buffer){const length=buffer.length,channels=buffer.numberOfChannels,bytes=new ArrayBuffer(44+length*channels*2),view=new DataView(bytes);const text=(offset,s)=>{for(let i=0;i<s.length;i++)view.setUint8(offset+i,s.charCodeAt(i));};text(0,'RIFF');view.setUint32(4,bytes.byteLength-8,true);text(8,'WAVE');text(12,'fmt ');view.setUint32(16,16,true);view.setUint16(20,1,true);view.setUint16(22,channels,true);view.setUint32(24,buffer.sampleRate,true);view.setUint32(28,buffer.sampleRate*channels*2,true);view.setUint16(32,channels*2,true);view.setUint16(34,16,true);text(36,'data');view.setUint32(40,length*channels*2,true);const data=Array.from({length:channels},(_,i)=>buffer.getChannelData(i));for(let i=0;i<length;i++)for(let ch=0;ch<channels;ch++)view.setInt16(44+(i*channels+ch)*2,clamp(data[ch][i],-1,1)*32767,true);return new Blob([bytes],{type:'audio/wav'});}
+function wavBlob(buffer){
+ const {length,numberOfChannels:channels,sampleRate}=buffer,pcm=new Int16Array(length*channels),header=new DataView(new ArrayBuffer(44));
+ const text=(offset,s)=>{for(let i=0;i<s.length;i++)header.setUint8(offset+i,s.charCodeAt(i));};
+ text(0,'RIFF');header.setUint32(4,36+pcm.byteLength,true);text(8,'WAVE');text(12,'fmt ');header.setUint32(16,16,true);header.setUint16(20,1,true);header.setUint16(22,channels,true);header.setUint32(24,sampleRate,true);header.setUint32(28,sampleRate*channels*2,true);header.setUint16(32,channels*2,true);header.setUint16(34,16,true);text(36,'data');header.setUint32(40,pcm.byteLength,true);
+ for(let ch=0;ch<channels;ch++){const data=buffer.getChannelData(ch);for(let i=0,at=ch;i<length;i++,at+=channels)pcm[at]=Math.max(-1,Math.min(1,data[i]))*32767;}
+ return new Blob([header,pcm],{type:'audio/wav'});
+}
