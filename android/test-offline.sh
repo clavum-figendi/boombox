@@ -4,6 +4,8 @@ trap 'timeout 10s adb logcat -d -v threadtime > android/logcat.log || true' EXIT
 # Only trusted fixed instrumentation scripts are evaluated; no user code enters this harness.
 timeout 120s adb install --no-streaming -r android/app/build/outputs/apk/debug/app-debug.apk
 timeout 120s adb install --no-streaming -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+# A busy emulator complains about its own launcher, in front of the app.
+adb shell settings put global hide_error_dialogs 1
 adb shell cmd connectivity airplane-mode enable
 adb shell svc wifi disable
 adb shell svc data disable

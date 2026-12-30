@@ -1,0 +1,8 @@
+<resources>
+    <!-- The page's own background, which shows behind the system bars. -->
+    <style name="App" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#191a16</item>
+        <item name="android:statusBarColor">#191a16</item>
+        <item name="android:navigationBarColor">#191a16</item>
+    </style>
+</resources>

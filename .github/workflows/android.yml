@@ -1,10 +1,16 @@
-name: Android offline verification
+name: Android APK
 on:
+  push:
+    branches: [main]
+    paths: ['android/**', 'web/**', 'RELEASE.md', '.github/workflows/android.yml']
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
-  offline:
+  test:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -18,10 +24,11 @@ jobs:
           sudo chmod 666 /dev/kvm
       - name: Build and lint
         working-directory: android
-        run: ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug
+        run: ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest :app:lintRelease :app:assembleRelease
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 35
+          target: google_apis
           arch: x86_64
           profile: pixel_2
           disable-animations: true
@@ -34,4 +41,13 @@ jobs:
             android/offline-test.log
             android/logcat.log
             android/connectivity.log
-            android/app/build/reports/lint-results-debug.html
+            android/app/build/reports/lint-results-release.html
+      # release.yml signs and publishes this file.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: apk
+          path: |
+            android/app/build/outputs/apk/release/app-release-unsigned.apk
+            RELEASE.md
+          if-no-files-found: error
+          retention-days: 90

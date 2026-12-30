@@ -2,9 +2,13 @@ package app.boombox.local;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.Insets;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.util.Base64;
+import android.view.WindowInsets;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -12,6 +16,7 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 import android.widget.Toast;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -28,7 +33,16 @@ public class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         web = new WebView(this);
-        setContentView(web);
+        web.setBackgroundColor(Color.TRANSPARENT); // the window has the page's colour until the page is there
+        FrameLayout frame = new FrameLayout(this);
+        frame.addView(web);
+        // Android 15 draws apps behind the system bars and the keyboard. A WebView ignores padding, so a frame makes room.
+        if (Build.VERSION.SDK_INT >= 30) frame.setOnApplyWindowInsetsListener((view, insets) -> {
+            Insets room = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+            view.setPadding(room.left, room.top, room.right, room.bottom);
+            return WindowInsets.CONSUMED;
+        });
+        setContentView(frame);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);
         web.getSettings().setAllowFileAccess(false);
@@ -140,6 +154,12 @@ public class MainActivity extends Activity {
                 }, "boombox-export").start();
             }
         }
+    }
+    /** Back closes an open sheet before it leaves the app. */
+    @Override public void onBackPressed() {
+        web.evaluateJavascript("(d => Boolean(d) && !d.close())([...document.querySelectorAll('dialog[open]')].pop())", closed -> {
+            if (!"true".equals(closed)) super.onBackPressed();
+        });
     }
     @Override protected void onPause() { super.onPause(); if (web != null) web.onPause(); }
     @Override protected void onResume() { super.onResume(); if (web != null) web.onResume(); }

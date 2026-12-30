@@ -57,6 +57,22 @@ public class OfflineTest extends Instrumentation {
             Thread.sleep(100);
         }
     }
+    /** The page keeps clear of the system bars, which Android 15 draws over the app; Back closes a sheet, not the app. */
+    private void testWindow() throws Exception {
+        runOnMainSync(() -> {
+            android.graphics.Insets bars = app.web.getRootWindowInsets().getInsets(android.view.WindowInsets.Type.systemBars());
+            int[] at = new int[2]; app.web.getLocationInWindow(at);
+            if (bars.top == 0 || at[1] < bars.top || at[1] + app.web.getHeight() > app.web.getRootView().getHeight() - bars.bottom) throw new AssertionError("Page at " + at[1] + ", " + app.web.getHeight() + " high, under " + bars);
+        });
+        eval("document.querySelector('#settingsSheet').showModal();true");
+        sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!"true".equals(eval("document.querySelector('dialog[open]')===null"))) {
+            if (System.nanoTime() > deadline) throw new AssertionError("Back did not close the sheet");
+            Thread.sleep(200);
+        }
+        if (!app.web.hasWindowFocus()) throw new AssertionError("Back left the app instead of closing the sheet");
+    }
     private void testTrackSharing() throws Exception {
         java.lang.reflect.Method bundled=MainActivity.class.getDeclaredMethod("isBundledPage",String.class);
         bundled.setAccessible(true);
@@ -140,6 +156,7 @@ public class OfflineTest extends Instrumentation {
                 if (System.nanoTime() > end) throw new AssertionError("Bundled offline UI not ready");
                 Thread.sleep(300);
             }
+            testWindow();
             if (!"true".equals(eval("boombox.settings.style==='techno' && boombox.settings.channels.lead.gain<=0.1 && boombox.settings.channels.kick.gain>=0.7 && !boombox.engine.playing"))) throw new AssertionError("Expected quiet, dark techno default without autoplay");
             String clicked = eval("(()=>{let b=document.querySelector('#playButton')||document.querySelector('#play')||Array.from(document.querySelectorAll('button')).find(b=>b.getAttribute('aria-label')==='Play');if(!b)return false;b.click();return true})()");
             if (!"true".equals(clicked)) throw new AssertionError("Play button missing");

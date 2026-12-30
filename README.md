@@ -5,7 +5,7 @@ An on-device electronic music instrument: generative groovebox, two local remix 
 ## Open / install
 
 - Web: https://clavum-figendi.github.io/boombox/
-- Android APK: see this repository's Releases.
+- Android APK: see the [latest release](https://github.com/clavum-figendi/boombox/releases/latest). From 1.4.2 on it is signed with a new key: uninstall an older version first, after exporting your tracks.
 - Source: MIT. No accounts, API keys, subscriptions, analytics, hosted inference or audio uploads.
 
 ## Workspaces
@@ -95,7 +95,7 @@ cd android
 ./gradlew :app:assembleDebug :app:lintDebug :app:assembleDebugAndroidTest
 ```
 
-Release signing uses an external keystore via `BOOMBOX_KEYSTORE` and `BOOMBOX_STORE_PASSWORD` (alias `boombox`). Do not put signing keys/passwords in source. Android offline instrumentation is manually dispatched via GitHub Actions; compile/lint, package inspection, browser testing and Android runtime evidence are distinct checks.
+Every push to `main` that touches the app is built, linted and run offline on an Android emulator (`.github/workflows/android.yml`). To release, raise `versionCode` and `versionName` in `android/app/build.gradle`, write the notes in `RELEASE.md`, push, and once that run is green start **Actions → Release the Android app**. It signs the tested APK and publishes it. The key is the repository secret `BOOMBOX_SIGNING_KEY`: the password of a PKCS #12 keystore, a colon, and the keystore in Base64. Keep a copy; without the key no update installs over an earlier version. A local `./gradlew :app:assembleRelease` signs with `BOOMBOX_KEYSTORE` and `BOOMBOX_STORE_PASSWORD` (alias `boombox`) if they are set. Never put keys or passwords in source.
 
 ## Provenance and deployment
 
